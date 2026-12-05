@@ -16,12 +16,16 @@ See [CLAUDE.md](CLAUDE.md) for the full design.
 - Phase 6, tools and profiles: MCP servers from config (read/write gating with a spoken
   "yes" for every write action), task profiles switched by voice ("switch to trading
   mode") or suggested from the screen, and structured answer formats.
+- Phase 7, polish: call UI with transcript, task log, latency panel, system status and live
+  controls (profile, sources, agent, cancel); memory guardrails (unload the idle local
+  thinker when memory is critical, refuse local tasks without room); slower vision
+  sampling on battery or when the Mac runs hot.
 
 ## Run
 
 ```bash
 uv sync
-uv run python -m agentcall.main      # loads + warms models, then open http://localhost:7860/client
+uv run python -m agentcall.main      # loads + warms models, then open http://localhost:7860
 ```
 
 The thinker needs Ollama running with the configured model (`ollama pull qwen2.5-coder:7b`).
