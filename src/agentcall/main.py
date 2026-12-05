@@ -9,7 +9,7 @@ import sys
 
 from loguru import logger
 from pipecat.runner.types import RunnerArguments, SmallWebRTCRunnerArguments
-from pipecat.transports.base_transport import TransportParams
+from pipecat.transports.base_transport import TransportParams, VideoInSourceParams
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 
 from agentcall.config import load_config
@@ -36,6 +36,8 @@ async def bot(runner_args: RunnerArguments) -> None:
             audio_in_enabled=True,
             audio_out_enabled=True,
             audio_out_sample_rate=m.tts.sample_rate,
+            video_in_enabled=CFG["camera"]["enabled"],
+            video_in_sources={"camera": VideoInSourceParams(framerate=CFG["camera"]["fps"])},
         ),
     )
     await run_call(transport, m, CFG)
