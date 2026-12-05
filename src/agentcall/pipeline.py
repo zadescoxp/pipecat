@@ -29,12 +29,7 @@ from pipecat.transports.base_transport import BaseTransport
 from pipecat.turns.user_stop import TurnAnalyzerUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
-from agentcall.agents.bridge import (
-    SpeakingState,
-    TalkerTaskHandler,
-    build_adapters,
-    call_hooks,
-)
+from agentcall.agents.bridge import CallController, SpeakingState, build_adapters, call_hooks
 from agentcall.agents.manager import TaskManager
 from agentcall.audio.stt import ParakeetModel, ParakeetSTTService
 from agentcall.audio.tts import KokoroModel, KokoroTTSService
@@ -42,10 +37,12 @@ from agentcall.config import ROOT
 from agentcall.metrics.latency import LatencyObserver
 from agentcall.metrics.memory import log_memory
 from agentcall.mlx_worker import run_mlx_sync
-from agentcall.talker.extras import CameraProvider
+from agentcall.profiles.loader import Profile, ProfileManager
+from agentcall.talker.extras import CameraProvider, ProfileHintProvider
 from agentcall.talker.llm import MLXTalkerService, TalkerModel
 from agentcall.talker.prompts import TALKER_SYSTEM_PROMPT
 from agentcall.talker.tools import DELEGATION_PROMPT, TALKER_TOOLS
+from agentcall.tools.mcp_manager import MCPClientManager
 from agentcall.vision.frame_buffer import FrameBuffer, FrameBufferProcessor
 from agentcall.vision.screen import ScreenReader
 from agentcall.vision.screen_provider import ScreenProvider
@@ -112,7 +109,7 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
         color_threshold=cam["color_threshold"],
         max_age=cam["max_age_secs"],
     )
-    providers: list = [CameraProvider(frames)] if cam["enabled"] else []
+    camera = CameraProvider(frames) if cam["enabled"] else None
     scr = cfg["screen"]
     screen = None
     if scr["enabled"]:
@@ -121,11 +118,24 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
             interval=scr["interval_secs"],
             max_chars=scr["max_chars"],
         )
-        providers.append(screen)
-    manager, handler = None, None
+    profiles = ProfileManager.from_config(cfg)
+    providers: list = [p for p in (camera, screen) if p is not None]
+    if screen is not None and any(p.match_apps for p in profiles.profiles.values()):
+        providers.append(ProfileHintProvider(profiles, screen))
+
+    mcp = None
+    if cfg.get("mcp_servers"):
+        mcp = MCPClientManager.from_config(cfg)
+        await mcp.start()
+
+    manager = None
     if thinker_enabled(cfg):
         th = cfg["thinker"]
-        adapters = build_adapters(cfg)
+        adapters = build_adapters(
+            cfg,
+            mcp_tools=mcp.tool_source() if mcp is not None else None,
+            runtime_dir=ROOT / "logs" / "mcp",
+        )
         if th["default"] in adapters:
             manager = TaskManager(
                 adapters,
@@ -133,20 +143,40 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
                 progress_interval=th["progress_interval_secs"],
                 log_path=ROOT / "logs" / "tasks.jsonl",
             )
-            handler = TalkerTaskHandler(
-                manager,
-                cwd=str((ROOT / th["workspace"]).resolve()),
-                answer_format=th["answer_format"],
-            )
             logger.info(f"Thinkers: {list(adapters)} (default {th['default']})")
         else:
             logger.warning(f"Default thinker '{th['default']}' unavailable; delegation off")
+
+    controller = CallController(
+        manager=manager,
+        profiles=profiles,
+        mcp=mcp,
+        cwd=str((ROOT / cfg.get("thinker", {}).get("workspace", ".")).resolve()),
+        grounding=screen.grounding if screen is not None else None,
+    )
+
+    def talker_tools() -> list[dict] | None:
+        tools = (list(TALKER_TOOLS) if manager else []) + controller.talker_tool_schemas()
+        return tools or None
+
+    def talker_prompt() -> str:
+        base = TALKER_SYSTEM_PROMPT + (DELEGATION_PROMPT if manager else "")
+        return base + "\n" + profiles.active.talker_prompt()
+
+    def apply_vision(profile: Profile) -> None:
+        if camera is not None:
+            camera.enabled = profile.camera
+        if screen is not None:
+            screen.enabled = profile.screen
+
+    apply_vision(profiles.active)
+    models.talker.tools = talker_tools()
     stt = ParakeetSTTService(model=models.stt)
     talker_cfg = cfg["talker"]
     llm = MLXTalkerService(
         model=models.talker,
-        system_prompt=system_prompt(cfg),
-        tool_handler=handler,
+        system_prompt=talker_prompt(),
+        tool_handler=controller,
         max_tokens=talker_cfg["max_tokens"],
         temperature=talker_cfg["temperature"],
         history_turns=talker_cfg["history_turns"],
@@ -192,8 +222,15 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
         ),
         observers=[latency, speaking := SpeakingState()],
     )
-    if manager is not None:
-        manager.hooks = call_hooks(task, speaking)
+    controller.attach(call_hooks(task, speaking))
+
+    async def on_profile(profile: Profile) -> None:
+        logger.info(f"Profile -> {profile.name} (vision {profile.vision})")
+        apply_vision(profile)
+        models.talker.tools = talker_tools()
+        await llm.set_system_prompt(talker_prompt())
+
+    controller.on_profile = on_profile
 
     @transport.event_handler("on_client_connected")
     async def _on_connected(_transport, _client):
@@ -206,8 +243,7 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
         logger.info(f"Client disconnected. Latency: {latency.summary()}")
         if screen is not None:
             await screen.stop()
-        if manager is not None:
-            await manager.stop()
+        await controller.stop()
         log_memory("call end", cfg["memory"]["warn_free_gb"])
         await task.cancel()
 
