@@ -305,6 +305,16 @@ uv run ruff check . && uv run ruff format .
 - `codex.py` / `gemini_cli.py`: no persistent stdin session in their headless modes, so one process per task (Codex resumes its thread for follow-ups). Read-only sandbox / approval mode by default. Both are tested against fake CLIs only (not installed here).
 - Backends whose CLI or API key is missing are skipped at startup with a log line. The user picks one by voice ("ask Claude Code to …"): `pick_backend` matches the user's words, not the talker's tool arguments.
 
+## Implementation notes (Phase 6: tools + profiles)
+
+- MCP SDK is 2.x (`mcp.Client`, `mcp.server.mcpserver.MCPServer`; v1's FastMCP is gone). Each server runs in its own asyncio task because the client context must be entered and exited in one task. A server that fails to start is skipped.
+- Write gating: on an `access="read"` server a tool is read-only unless the server marks it destructive; on an `access="write"` server a tool is a write tool unless the server marks it read-only. Write calls go through `SpokenConfirmation`: the question names the exact action, the user's next turn is matched as yes/no *before* the talker sees it, and an unclear answer or a 30 s timeout means no. Tool timeouts cover only the server call, never the wait for the user.
+- CLI agents get only read servers via their native config (Claude Code `--mcp-config` + `mcp__<server>` allowed tools, Codex `-c mcp_servers…`, Gemini settings file), because their MCP calls bypass our confirmation gate.
+- `CallController.intercept()` handles turns without the model: pending yes/no, "cancel that", "switch to X mode".
+- Profile switch: vision toggles, talker tools and the system prompt change; the prompt cache is reset and re-primed 3 s later so the "Switched to …" reply isn't queued behind the prime. A turn never races a prime (`_settle_prime`: skip one not yet started, else wait).
+- Profile suggestions come from the screen app name (exact) or a 5+ letter word in the window title (sites in a browser), once per profile per call.
+- `scripts/e2e_call.py --tools` with an MCP config (see `logs/e2e_tools.toml` pattern: the notes example server) checks write confirmation and a profile switch end to end.
+
 ## Known risks / gotchas
 
 - **Thermals:** the Air has no fan and slows down under long sustained load. Keep the talker small, unload the thinker when idle, and test 20+ minute calls.
