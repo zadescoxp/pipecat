@@ -212,7 +212,11 @@ class CallController:
         return f"Switched to {p.name} mode."
 
     def set_default_thinker(self, name: str) -> bool:
-        if self.manager is None or name not in self.manager.adapters:
+        if (
+            self.manager is None
+            or name not in self.manager.adapters
+            or name in self.manager.unavailable
+        ):
             return False
         self.manager.default = name
         logger.info(f"Default thinker -> {name}")
@@ -223,7 +227,7 @@ class CallController:
         m = self.manager
         return {
             "profile": self.profile.name if self.profile else None,
-            "thinkers": list(m.adapters) if m else [],
+            "thinkers": [a for a in m.adapters if a not in m.unavailable] if m else [],
             "thinker": m.default if m else None,
             "running_tasks": len(m.running()) if m else 0,
         }
