@@ -158,6 +158,7 @@ class CallController:
         cwd: str | None = None,
         grounding: Callable[[], str] | None = None,
         on_profile: Callable[[Profile], Awaitable[None]] | None = None,
+        local_gate: Callable[[], Awaitable[tuple[bool, str]]] | None = None,
     ):
         self.manager = manager
         self.profiles = profiles
@@ -165,6 +166,7 @@ class CallController:
         self.cwd = cwd
         self.grounding = grounding
         self.on_profile = on_profile
+        self.local_gate = local_gate  # memory check before the local (Ollama) thinker
         self.hooks: CallHooks | None = None
         self.confirmation: SpokenConfirmation | None = None
         self._pending: set[asyncio.Task] = set()
@@ -193,15 +195,38 @@ class CallController:
         if self.profiles is not None:
             p = self.profiles.match_switch(user_text)
             if p is not None:
-                if p is self.profiles.active:
-                    return f"We're already in {p.name} mode."
-                self.profiles.select(p.name)
-                if self.on_profile is not None:
-                    await self.on_profile(p)
-                if self.hooks is not None:
-                    await self.hooks.to_ui({"type": "profile", "name": p.name})
-                return f"Switched to {p.name} mode."
+                return await self.switch_profile(p.name)
         return None
+
+    async def switch_profile(self, name: str) -> str:
+        """Switch profile (by voice or from the UI); returns the line to say."""
+        if self.profiles is None or name not in self.profiles.profiles:
+            return f"There's no {name} mode."
+        if self.profiles.active.name == name:
+            return f"We're already in {name} mode."
+        p = self.profiles.select(name)
+        if self.on_profile is not None:
+            await self.on_profile(p)
+        if self.hooks is not None:
+            await self.hooks.to_ui({"type": "profile", "name": p.name})
+        return f"Switched to {p.name} mode."
+
+    def set_default_thinker(self, name: str) -> bool:
+        if self.manager is None or name not in self.manager.adapters:
+            return False
+        self.manager.default = name
+        logger.info(f"Default thinker -> {name}")
+        return True
+
+    def status(self) -> dict[str, Any]:
+        """For the UI status feed."""
+        m = self.manager
+        return {
+            "profile": self.profile.name if self.profile else None,
+            "thinkers": list(m.adapters) if m else [],
+            "thinker": m.default if m else None,
+            "running_tasks": len(m.running()) if m else 0,
+        }
 
     # --- background tasks ----------------------------------------------------
     def has_running(self) -> bool:
@@ -230,6 +255,13 @@ class CallController:
         backend = pick_backend(f"{user_text} {instruction}", available)
         if backend is None and p is not None and p.thinker in available:
             backend = p.thinker
+        if (backend or self.manager.default) == "local" and self.local_gate is not None:
+            ok, why = await self.local_gate()
+            if not ok:
+                logger.warning(f"local thinker refused: {why}")
+                if self.hooks is not None:
+                    await self.hooks.say(f"I can't start that right now: {why}.")
+                return
         try:
             await self.manager.delegate(task, backend)
         except Exception as e:  # noqa: BLE001
