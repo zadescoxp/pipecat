@@ -77,6 +77,10 @@ class CodexAdapter(QueueAdapter):
             **kw,
         )
 
+    def add_args(self, args: list[str]) -> None:
+        """Extra CLI arguments, e.g. MCP server overrides from the tools layer."""
+        self._extra = [*self._extra, *args]
+
     def build_command(self, prompt: str) -> list[str]:
         cmd = [self._command, "exec", "--json", "--skip-git-repo-check"]
         cmd += ["--sandbox", self._sandbox]
