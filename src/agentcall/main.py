@@ -1,6 +1,6 @@
 """Entrypoint: load models once, then serve the local WebRTC call page.
 
-uv run python -m agentcall.main          # then open http://localhost:7860/client
+uv run python -m agentcall.main          # then open http://localhost:7860 (call UI)
 """
 
 from __future__ import annotations
@@ -51,7 +51,13 @@ def main() -> None:
 
         logger.info(f"[screen] permissions: {request_permissions()}")
     models()  # load + warm everything before accepting calls
+    from pipecat.runner.run import app
     from pipecat.runner.run import main as runner_main
+
+    from agentcall.ui.server import install
+
+    install(app, CFG)  # our call UI at /ui (the runner's prebuilt client stays at /client)
+    logger.info(f"Call UI: http://{CFG['app']['host']}:{CFG['app']['port']}/ui/")
 
     sys.argv = [
         sys.argv[0],
