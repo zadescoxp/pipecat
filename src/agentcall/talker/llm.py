@@ -56,7 +56,7 @@ class TalkerToolHandler(Protocol):
     """What the talker's tools do (implemented by the pipeline with a TaskManager)."""
 
     def has_running(self) -> bool: ...
-    async def delegate(self, instruction: str, context: str) -> None: ...
+    async def delegate(self, instruction: str, context: str, user_text: str = "") -> None: ...
     async def cancel(self) -> bool: ...
 
 
@@ -447,7 +447,13 @@ class MLXTalkerService(LLMService):
                 instruction = str(c.arguments.get("instruction") or "").strip()
                 if not instruction:
                     instruction = self._last_user_text_from(messages)
-                self._spawn(self._tools.delegate(instruction, self._task_context(messages)))
+                self._spawn(
+                    self._tools.delegate(
+                        instruction,
+                        self._task_context(messages),
+                        self._last_user_text_from(messages),
+                    )
+                )
             elif c.name == "cancel_task":
                 self._spawn(self._tools.cancel())
             else:
