@@ -8,10 +8,37 @@ so the same extras are offered again next turn.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 IMAGE_MARK = "[camera frame] "
+SAYS_MARK = "[user says] "
+
+# Words that mean the user is asking about what the camera shows. Only those turns
+# carry a frame: a frame turn can't use the prompt cache, every other turn can.
+_VISION_WORDS = re.compile(
+    r"\b(see|seeing|saw|look|looking|looks|watch|camera|cam|showing|show you|holding|"
+    r"wearing|in front of|behind me|what'?s this|what is this|is this|this one|"
+    r"colou?r|identify|recogni[sz]e|picture|photo|my face|my room|my desk|"
+    r"my hand|in my hand|object|what'?s that|what is that|what is it|what'?s it|"
+    r"what about now|how many|does it say|read (?:this|it|that))\b",
+    re.I,
+)
+
+
+def wants_vision(spoken: str) -> bool:
+    """Is this turn about what the camera sees?"""
+    return bool(_VISION_WORDS.search(spoken or ""))
+
+
+def spoken_part(content: str) -> str:
+    """The words the user actually said, without the screen/camera context prefix."""
+    text = content or ""
+    i = text.rfind(SAYS_MARK)
+    if i >= 0:
+        return text[i + len(SAYS_MARK) :].strip()
+    return text.replace(IMAGE_MARK, "", 1).strip()
 
 
 @dataclass
@@ -42,6 +69,13 @@ class CameraProvider:
         if not self.enabled:
             return None
         img = self._buffer.take_if_changed(self._source)
+        return TurnExtras(image=img) if img is not None else None
+
+    def take_latest(self) -> TurnExtras | None:
+        """The current frame even if unchanged: for a question about what's on camera."""
+        if not self.enabled:
+            return None
+        img = self._buffer.take_latest(self._source)
         return TurnExtras(image=img) if img is not None else None
 
     def undo(self) -> None:
