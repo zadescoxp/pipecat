@@ -152,3 +152,33 @@ async def test_manager_falls_back_when_backend_is_broken():
     assert injected and injected[0].startswith("[task result] done: fix it")
     assert "claude_code" in m.unavailable and m.default == "local"
     await m.stop()
+
+
+def test_spoken_summary_takes_the_opening_sentence():
+    from agentcall.agents.manager import spoken_summary
+
+    text = "**It's the single MLX worker thread.** Every model call runs there.\n\n## Details\n- x"
+    assert spoken_summary(text) == "It's the single MLX worker thread. Every model call runs there."
+    assert spoken_summary("## Result:\n\n```python\ndef dfs(): ...\n```") is None
+
+
+def test_garbled_instruction_falls_back_to_the_users_words():
+    from agentcall.agents.bridge import grounded_instruction
+
+    said = "Okay, so uh write a code for dfs in python."
+    wrong = "Write a Python function that calculates the dot product of two vectors"
+    assert grounded_instruction(wrong, said) == said
+    right = "Read config.py and explain the talker settings"
+    assert grounded_instruction(right, "what does config.py set for the talker") == right
+    assert grounded_instruction(right, "") == right
+
+
+def test_promised_work_is_detected():
+    from agentcall.talker.extras import promises_work
+
+    assert promises_work("I can write that code for you.")
+    assert promises_work("Sure, let me look into it.")
+    assert not promises_work("I'll check if there's a Pinterest window open.")
+    assert promises_work("I’ll look into it.")
+    assert not promises_work("Yes, I can hear you.")
+    assert not promises_work("I can see Chrome with a BTCUSD chart.")
