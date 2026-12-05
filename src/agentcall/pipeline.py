@@ -167,7 +167,23 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
 
     def talker_prompt() -> str:
         base = TALKER_SYSTEM_PROMPT + (DELEGATION_PROMPT if manager else "")
-        return base + "\n" + profiles.active.talker_prompt()
+        return base + "\n" + call_facts() + "\n" + profiles.active.talker_prompt()
+
+    def call_facts() -> str:
+        """Plain facts the talker must not contradict (it otherwise invents capabilities)."""
+        model = cfg["talker"]["model"].split("/")[-1].replace("-MLX-4bit", "")
+        servers = sorted(mcp.server_names) if mcp is not None else []
+        return (
+            "Facts:\n"
+            f"- You run on {model}, a small language model running locally on the user's Mac.\n"
+            f"- Connected tools (MCP servers): {', '.join(servers) if servers else 'none'}.\n"
+            "- "
+            + (
+                "A background agent can read files and search the web for you."
+                if manager
+                else "There is no background agent in this call."
+            )
+        )
 
     def apply_vision(profile: Profile) -> None:
         if camera is not None:
