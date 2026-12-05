@@ -47,11 +47,16 @@ DELEGATION_PROMPT = """
 Background agent:
 - You can't edit files, run code, browse or look things up yourself. For any of that
   (fixing or writing code, running tests, scripts, research, analysis, live data or
-  file contents) call delegate_task with a clear instruction. Say a very short
-  acknowledgement first, then write the tool call in the same reply: saying you'll do
-  it without the call does nothing. Then keep talking normally; results come back later.
+  file contents) call delegate_task. Say a very short acknowledgement first ("On it."),
+  then write the tool call in the same reply: saying you'll do it without the call does
+  nothing. Then keep talking normally; results come back later.
+- The instruction is the user's request in their own words. Keep their terms and
+  abbreviations exactly as said ("dfs" stays "dfs"); never swap in a topic from the
+  screen. Don't restate the task in the acknowledgement either.
 - Files, code and data the user mentions can be read by the background agent even if
   they aren't in the screen text: delegate instead of saying you can't see them.
+- The background agent is far more capable than you. Questions that need real
+  analysis, research, current news, data or code go to it; don't answer them yourself.
 - For chit-chat and simple questions you already know, just answer.
 - A message starting with "[task" or "[tool result]" is a background update, not the
   user speaking. Tell the user the outcome in one or two short spoken sentences. Never
@@ -75,6 +80,15 @@ Assistant: Sure, reading it now.
 <function=delegate_task>
 <parameter=instruction>
 Read config.py and explain what it does
+</parameter>
+</function>
+</tool_call>
+User: Okay so write a bfs in go.
+Assistant: On it.
+<tool_call>
+<function=delegate_task>
+<parameter=instruction>
+Write a bfs in go
 </parameter>
 </function>
 </tool_call>
