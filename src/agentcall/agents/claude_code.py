@@ -114,9 +114,12 @@ class ClaudeCodeAdapter(QueueAdapter):
             await self._proc.kill()
             self._proc = None
 
-    def set_mcp_config(self, path: str | None) -> None:
-        """Used by the tools layer; takes effect when the session next restarts."""
+    def set_mcp_config(self, path: str | None, allowed_tools: list[str] | None = None) -> None:
+        """Read-only MCP servers for the session (takes effect when it next starts)."""
         self._mcp_config = path
+        for t in allowed_tools or []:
+            if t not in self._allowed:
+                self._allowed = [*self._allowed, t]
 
     async def _run(self, task_id: str, task: AgentTask) -> None:
         async with self._lock:
