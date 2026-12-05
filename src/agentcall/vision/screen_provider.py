@@ -81,7 +81,7 @@ class ScreenProvider:
         enabled: bool = True,
     ):
         self._reader = reader
-        self._interval = interval
+        self.interval = interval  # seconds; raised on battery / under thermal pressure
         self._max_chars = max_chars
         self.enabled = enabled
         self._latest: ScreenSnapshot | None = None
@@ -110,7 +110,7 @@ class ScreenProvider:
                         self._latest = snap
                 except Exception as e:  # noqa: BLE001
                     logger.debug(f"[screen] snapshot failed: {e}")
-            await asyncio.sleep(self._interval)
+            await asyncio.sleep(self.interval)
 
     @property
     def latest(self) -> ScreenSnapshot | None:
