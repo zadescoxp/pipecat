@@ -1,7 +1,8 @@
 """Pipecat pipeline assembly for one call.
 
 mic -> Silero VAD + Smart Turn v3 -> Parakeet STT -> Talker (MLX) -> sentence chunks
-    -> Kokoro TTS -> speaker, with barge-in.
+    -> Kokoro TTS -> speaker, with barge-in. The talker can hand work to a background
+thinker (TaskManager); results come back as context messages it summarizes aloud.
 
 Models are loaded once by `Models.load()` and shared across calls.
 """
@@ -28,6 +29,13 @@ from pipecat.transports.base_transport import BaseTransport
 from pipecat.turns.user_stop import TurnAnalyzerUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
+from agentcall.agents.bridge import (
+    SpeakingState,
+    TalkerTaskHandler,
+    build_adapters,
+    call_hooks,
+)
+from agentcall.agents.manager import TaskManager
 from agentcall.audio.stt import ParakeetModel, ParakeetSTTService
 from agentcall.audio.tts import KokoroModel, KokoroTTSService
 from agentcall.config import ROOT
@@ -37,9 +45,18 @@ from agentcall.mlx_worker import run_mlx_sync
 from agentcall.talker.extras import CameraProvider
 from agentcall.talker.llm import MLXTalkerService, TalkerModel
 from agentcall.talker.prompts import TALKER_SYSTEM_PROMPT
+from agentcall.talker.tools import DELEGATION_PROMPT, TALKER_TOOLS
 from agentcall.vision.frame_buffer import FrameBuffer, FrameBufferProcessor
 from agentcall.vision.screen import ScreenReader
 from agentcall.vision.screen_provider import ScreenProvider
+
+
+def thinker_enabled(cfg: dict[str, Any]) -> bool:
+    return bool(cfg.get("thinker", {}).get("enabled", False))
+
+
+def system_prompt(cfg: dict[str, Any]) -> str:
+    return TALKER_SYSTEM_PROMPT + (DELEGATION_PROMPT if thinker_enabled(cfg) else "")
 
 
 @dataclass
@@ -55,9 +72,11 @@ class Models:
         stt = ParakeetModel(cfg["stt"]["model"])
         log_memory("after STT", warn)
         talker = TalkerModel(
-            cfg["talker"]["model"], enable_thinking=cfg["talker"]["enable_thinking"]
+            cfg["talker"]["model"],
+            enable_thinking=cfg["talker"]["enable_thinking"],
+            tools=TALKER_TOOLS if thinker_enabled(cfg) else None,
         )
-        run_mlx_sync(talker.warm, TALKER_SYSTEM_PROMPT)
+        run_mlx_sync(talker.warm, system_prompt(cfg))
         log_memory("after talker", warn)
         t = cfg["tts"]
         tts = KokoroModel(t["model"], t["voice"], t["lang_code"], t["speed"])
@@ -103,11 +122,31 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
             max_chars=scr["max_chars"],
         )
         providers.append(screen)
+    manager, handler = None, None
+    if thinker_enabled(cfg):
+        th = cfg["thinker"]
+        adapters = build_adapters(cfg)
+        if th["default"] in adapters:
+            manager = TaskManager(
+                adapters,
+                th["default"],
+                progress_interval=th["progress_interval_secs"],
+                log_path=ROOT / "logs" / "tasks.jsonl",
+            )
+            handler = TalkerTaskHandler(
+                manager,
+                cwd=str((ROOT / th["workspace"]).resolve()),
+                answer_format=th["answer_format"],
+            )
+            logger.info(f"Thinkers: {list(adapters)} (default {th['default']})")
+        else:
+            logger.warning(f"Default thinker '{th['default']}' unavailable; delegation off")
     stt = ParakeetSTTService(model=models.stt)
     talker_cfg = cfg["talker"]
     llm = MLXTalkerService(
         model=models.talker,
-        system_prompt=TALKER_SYSTEM_PROMPT,
+        system_prompt=system_prompt(cfg),
+        tool_handler=handler,
         max_tokens=talker_cfg["max_tokens"],
         temperature=talker_cfg["temperature"],
         history_turns=talker_cfg["history_turns"],
@@ -151,8 +190,10 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
             audio_out_sample_rate=models.tts.sample_rate,
             enable_metrics=True,
         ),
-        observers=[latency],
+        observers=[latency, speaking := SpeakingState()],
     )
+    if manager is not None:
+        manager.hooks = call_hooks(task, speaking)
 
     @transport.event_handler("on_client_connected")
     async def _on_connected(_transport, _client):
@@ -165,6 +206,8 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
         logger.info(f"Client disconnected. Latency: {latency.summary()}")
         if screen is not None:
             await screen.stop()
+        if manager is not None:
+            await manager.stop()
         log_memory("call end", cfg["memory"]["warn_free_gb"])
         await task.cancel()
 
