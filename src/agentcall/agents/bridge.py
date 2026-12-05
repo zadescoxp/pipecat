@@ -1,15 +1,21 @@
-"""Glue between a call's pipeline and the thinker's TaskManager.
+"""Glue between a call's pipeline and the thinker, tools and profiles.
 
-- build_adapters(): thinker backends from config ([thinkers.*]); backends whose API key
-  isn't set are skipped with a log line, never an error.
+- build_adapters(): thinker backends from config ([thinkers.*]); backends whose CLI or
+  API key is missing are skipped with a log line, never an error. CLI agents get the
+  read-only MCP servers through their native config.
 - SpeakingState: an observer that knows when the user or the bot is talking, so task
   updates never talk over anyone.
-- TalkerTaskHandler: what the talker's delegate_task / cancel_task tools call.
+- CallController: what the talker calls: delegate / cancel tasks, quick MCP lookups, and
+  `intercept()` for turns handled without the model (yes/no for a pending write action,
+  "cancel that", "switch to trading mode").
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
+from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 from loguru import logger
@@ -31,6 +37,11 @@ from agentcall.agents.codex import CodexAdapter
 from agentcall.agents.gemini_cli import GeminiCLIAdapter
 from agentcall.agents.manager import CallHooks, TaskManager
 from agentcall.agents.openai_compat import OpenAICompatAdapter
+from agentcall.profiles.loader import Profile, ProfileManager
+from agentcall.talker.tools import is_cancel_request
+from agentcall.tools import native_config
+from agentcall.tools.confirm import SpokenConfirmation
+from agentcall.tools.mcp_manager import MCPClientManager, MCPServerConfig
 
 OPENAI_COMPAT = {"local", "openrouter"}
 CLI_KINDS = {
@@ -38,6 +49,7 @@ CLI_KINDS = {
     "codex": CodexAdapter,
     "gemini_cli": GeminiCLIAdapter,
 }
+QUICK_TOOL_TIMEOUT = 2.0  # talker tools must be fast lookups
 
 # Spoken names -> backend key, matched on the user's words ("ask Claude Code to ...").
 BACKEND_ALIASES: list[tuple[re.Pattern[str], str]] = [
@@ -57,7 +69,14 @@ def pick_backend(text: str, available: set[str]) -> str | None:
     return None
 
 
-def build_adapters(cfg: dict[str, Any]) -> dict[str, AgentAdapter]:
+def build_adapters(
+    cfg: dict[str, Any],
+    *,
+    mcp_tools: Callable[[Any], Any] | None = None,
+    runtime_dir: Path | None = None,
+) -> dict[str, AgentAdapter]:
+    servers = [MCPServerConfig.from_dict(d) for d in cfg.get("mcp_servers", [])]
+    cli_mcp = native_config.cli_servers(servers)
     adapters: dict[str, AgentAdapter] = {}
     for name, tcfg in cfg.get("thinkers", {}).items():
         kind = tcfg.get("kind", "openai_compat" if name in OPENAI_COMPAT else name)
@@ -68,14 +87,28 @@ def build_adapters(cfg: dict[str, Any]) -> dict[str, AgentAdapter]:
                 if not tcfg.get("model"):
                     logger.info(f"thinker '{name}' has no model configured; skipped")
                     continue
-                adapters[name] = OpenAICompatAdapter.from_config(name, tcfg)
+                adapters[name] = OpenAICompatAdapter.from_config(name, tcfg, extra_tools=mcp_tools)
             elif kind in CLI_KINDS:
-                adapters[name] = CLI_KINDS[kind].from_config(name, tcfg)
+                adapter = CLI_KINDS[kind].from_config(name, tcfg)
+                if cli_mcp and runtime_dir is not None:
+                    _attach_native_mcp(adapter, cli_mcp, runtime_dir)
+                adapters[name] = adapter
             else:
                 logger.warning(f"thinker '{name}' has unknown kind '{kind}'")
         except RuntimeError as e:  # missing API key, CLI not installed, ...
             logger.info(f"thinker '{name}' skipped: {e}")
     return adapters
+
+
+def _attach_native_mcp(adapter: Any, servers: list[MCPServerConfig], out: Path) -> None:
+    if isinstance(adapter, ClaudeCodeAdapter):
+        path, allowed = native_config.claude_code_config(servers, out)
+        adapter.set_mcp_config(str(path), allowed)
+    elif isinstance(adapter, CodexAdapter):
+        adapter.add_args(native_config.codex_overrides(servers))
+    elif isinstance(adapter, GeminiCLIAdapter):
+        path = native_config.gemini_settings(servers, out)
+        adapter.set_env({"GEMINI_CLI_SYSTEM_SETTINGS_PATH": str(path)})
 
 
 class SpeakingState(BaseObserver):
@@ -113,41 +146,124 @@ def call_hooks(task: PipelineTask, speaking: SpeakingState) -> CallHooks:
     return CallHooks(say=say, inject_result=inject_result, to_ui=to_ui, can_speak=speaking.quiet)
 
 
-class TalkerTaskHandler:
+class CallController:
+    """Everything the talker can trigger besides talking. All parts are optional."""
+
     def __init__(
         self,
-        manager: TaskManager,
         *,
+        manager: TaskManager | None = None,
+        profiles: ProfileManager | None = None,
+        mcp: MCPClientManager | None = None,
         cwd: str | None = None,
-        profile: str = "default",
-        answer_format: str = "freeform",
-        tools: list[str] | None = None,
+        grounding: Callable[[], str] | None = None,
+        on_profile: Callable[[Profile], Awaitable[None]] | None = None,
     ):
         self.manager = manager
+        self.profiles = profiles
+        self.mcp = mcp
         self.cwd = cwd
-        self.profile = profile
-        self.answer_format = answer_format
-        self.tools = tools or []
+        self.grounding = grounding
+        self.on_profile = on_profile
+        self.hooks: CallHooks | None = None
+        self.confirmation: SpokenConfirmation | None = None
+        self._pending: set[asyncio.Task] = set()
 
+    def attach(self, hooks: CallHooks) -> None:
+        """Connect to a running call (speech, context injection, UI)."""
+        self.hooks = hooks
+        if self.manager is not None:
+            self.manager.hooks = hooks
+        self.confirmation = SpokenConfirmation(hooks.say)
+        if self.mcp is not None:
+            self.mcp.confirm = self.confirmation.ask
+
+    @property
+    def profile(self) -> Profile | None:
+        return self.profiles.active if self.profiles else None
+
+    # --- turns handled without the model -----------------------------------
+    async def intercept(self, user_text: str) -> str | None:
+        if self.confirmation is not None:
+            reply = self.confirmation.answer(user_text)
+            if reply is not None:
+                return reply
+        if self.has_running() and is_cancel_request(user_text):
+            return "Okay, I stopped that task." if await self.cancel() else "Nothing is running."
+        if self.profiles is not None:
+            p = self.profiles.match_switch(user_text)
+            if p is not None:
+                if p is self.profiles.active:
+                    return f"We're already in {p.name} mode."
+                self.profiles.select(p.name)
+                if self.on_profile is not None:
+                    await self.on_profile(p)
+                if self.hooks is not None:
+                    await self.hooks.to_ui({"type": "profile", "name": p.name})
+                return f"Switched to {p.name} mode."
+        return None
+
+    # --- background tasks ----------------------------------------------------
     def has_running(self) -> bool:
-        return bool(self.manager.running())
+        return self.manager is not None and bool(self.manager.running())
 
     async def delegate(self, instruction: str, context: str, user_text: str = "") -> None:
+        if self.manager is None:
+            if self.hooks is not None:
+                await self.hooks.say("Sorry, no background agent is available.")
+            return
+        p = self.profile
+        parts = [context]
+        if self.grounding is not None and (g := self.grounding()):
+            parts.append(f"Latest screen snapshot:\n{g}")
+        if p is not None and p.thinker_rules:
+            parts.append(f"Rules for this task ({p.name} profile):\n{p.thinker_rules}")
         task = AgentTask(
             instruction=instruction,
-            context=context,
-            profile=self.profile,
-            tools=list(self.tools),
-            answer_format=self.answer_format,
+            context="\n\n".join(x for x in parts if x),
+            profile=p.name if p else "default",
+            tools=list(p.tools) if p else [],
+            answer_format=p.answer_format if p else "freeform",
             cwd=self.cwd,
         )
-        backend = pick_backend(f"{user_text} {instruction}", set(self.manager.adapters))
+        available = set(self.manager.adapters)
+        backend = pick_backend(f"{user_text} {instruction}", available)
+        if backend is None and p is not None and p.thinker in available:
+            backend = p.thinker
         try:
             await self.manager.delegate(task, backend)
         except Exception as e:  # noqa: BLE001
             logger.exception("delegate failed")
-            if self.manager.hooks:
-                await self.manager.hooks.say(f"Sorry, I couldn't start that task: {e}")
+            if self.hooks is not None:
+                await self.hooks.say(f"Sorry, I couldn't start that task: {e}")
 
     async def cancel(self) -> bool:
-        return await self.manager.cancel_latest() is not None
+        return self.manager is not None and await self.manager.cancel_latest() is not None
+
+    # --- quick talker tools (fast MCP lookups) -----------------------------
+    def talker_tool_schemas(self) -> list[dict]:
+        if self.mcp is None:
+            return []
+        allowed = self.profile.tools if self.profile and self.profile.tools else None
+        return self.mcp.schemas(role="talker", servers=allowed)
+
+    def is_quick_tool(self, name: str) -> bool:
+        return self.mcp is not None and self.mcp.find(name) is not None
+
+    async def quick_tool(self, name: str, args: dict[str, Any]) -> None:
+        assert self.mcp is not None
+        allowed = self.profile.tools if self.profile and self.profile.tools else None
+        out = await self.mcp.call(
+            name, args, role="talker", servers=allowed, timeout=QUICK_TOOL_TIMEOUT
+        )
+        if out.startswith("error:") and "took longer" in out:
+            out += "; offer to hand it to the background agent"
+        if self.hooks is not None:
+            await self.hooks.to_ui({"type": "tool", "name": name, "args": args, "result": out})
+            await self.hooks.inject_result(f"[tool result] {name}: {out[:1500]}")
+
+    async def stop(self) -> None:
+        if self.manager is not None:
+            await self.manager.stop()
+        if self.mcp is not None:
+            await self.mcp.stop()
