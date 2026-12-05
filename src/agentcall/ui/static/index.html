@@ -2,73 +2,193 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>agentcall</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#06070f">
+  <title>Pipecat · Call</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M12 30 16 6l14 14h4L48 6l4 24c0 16-9 26-20 26S12 46 12 30z' fill='%238b5cf6'/%3E%3Ccircle cx='24' cy='32' r='4' fill='%2306070f'/%3E%3Ccircle cx='40' cy='32' r='4' fill='%2306070f'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
-    <div class="brand">agentcall</div>
-    <div class="state" id="state"><span class="dot"></span><span id="state-text">Not connected</span></div>
-    <div class="header-actions">
-      <button id="connect" class="primary">Connect</button>
+  <div class="backdrop" aria-hidden="true"><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span><span class="grid"></span></div>
+
+  <!-- splash while config loads -->
+  <div id="splash" class="splash" aria-hidden="true">
+    <div class="splash-ring"></div>
+    <div class="splash-text">Waking up Pipecat…</div>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+        <defs><linearGradient id="bm" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c4b5fd"/><stop offset="1" stop-color="#7c3aed"/></linearGradient></defs>
+        <path d="M12 30 16 6l14 14h4L48 6l4 24c0 16-9 26-20 26S12 46 12 30z" fill="url(#bm)"/>
+        <circle cx="24" cy="32" r="4" fill="#0b0820"/><circle cx="40" cy="32" r="4" fill="#0b0820"/>
+        <path d="M28 41q4 4 8 0" stroke="#0b0820" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+      </svg>
+      <span class="brand-name">Pipecat</span>
+      <span class="brand-tag">local · private</span>
+    </div>
+    <div class="pills">
+      <span class="pill" id="conn"><span class="dot"></span><span id="conn-text">Offline</span></span>
+      <span class="pill subtle" id="lat-pill" hidden title="Speech end → first audio"><span class="bolt">⚡</span><span id="lat-last">–</span></span>
+      <span class="pill subtle" id="profile-pill" hidden></span>
     </div>
   </header>
 
-  <main>
-    <section class="panel controls">
-      <h2>Call</h2>
-      <div class="row">
-        <label class="toggle"><input type="checkbox" id="mic" checked> Microphone</label>
+  <main class="layout">
+    <!-- ======================================================== stage -->
+    <section class="stage" id="stage" data-state="offline">
+      <div class="orb" aria-hidden="true">
+        <span class="orb-glow"></span>
+        <span class="orb-ring"></span>
+        <span class="orb-pulse"></span>
       </div>
-      <div class="row">
-        <label class="toggle"><input type="checkbox" id="camera"> Camera</label>
+
+      <svg class="cat" id="cat" viewBox="0 0 240 240" role="img" aria-label="Pipecat mascot">
+        <defs>
+          <linearGradient id="fur" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#ddd6fe"/>
+            <stop offset=".55" stop-color="#a78bfa"/>
+            <stop offset="1" stop-color="#7c3aed"/>
+          </linearGradient>
+          <linearGradient id="ear-in" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#f9a8d4"/><stop offset="1" stop-color="#ec4899"/>
+          </linearGradient>
+          <radialGradient id="shine" cx=".35" cy=".25" r=".6">
+            <stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+
+        <ellipse class="cat-shadow" cx="120" cy="222" rx="58" ry="8"/>
+
+        <g class="cat-body">
+          <g class="thought" aria-hidden="true">
+            <circle cx="186" cy="52" r="6"/><circle cx="202" cy="34" r="8"/><circle cx="222" cy="12" r="10"/>
+          </g>
+
+          <g class="ear ear-l">
+            <path d="M52 104 62 28q2-8 9-3l44 40z" fill="url(#fur)"/>
+            <path d="M64 86 70 44l28 24z" fill="url(#ear-in)" opacity=".85"/>
+          </g>
+          <g class="ear ear-r">
+            <path d="M188 104 178 28q-2-8-9-3l-44 40z" fill="url(#fur)"/>
+            <path d="M176 86 170 44l-28 24z" fill="url(#ear-in)" opacity=".85"/>
+          </g>
+
+          <ellipse cx="120" cy="128" rx="80" ry="70" fill="url(#fur)"/>
+          <ellipse cx="120" cy="128" rx="80" ry="70" fill="url(#shine)"/>
+
+          <ellipse class="cheek" cx="74" cy="152" rx="13" ry="8"/>
+          <ellipse class="cheek" cx="166" cy="152" rx="13" ry="8"/>
+
+          <g class="eyes">
+            <g class="eye eye-l"><ellipse cx="88" cy="120" rx="13" ry="16"/><circle class="glint" cx="93" cy="113" r="4.5"/><circle class="glint" cx="84" cy="127" r="2"/></g>
+            <g class="eye eye-r"><ellipse cx="152" cy="120" rx="13" ry="16"/><circle class="glint" cx="157" cy="113" r="4.5"/><circle class="glint" cx="148" cy="127" r="2"/></g>
+          </g>
+
+          <path class="nose" d="M113 141h14q2 0 1 2l-6 6q-1 1-2 0l-6-6q-1-2-1-2z"/>
+          <g class="mouth-open"><ellipse cx="120" cy="160" rx="10" ry="9"/><ellipse class="tongue" cx="120" cy="165" rx="6" ry="4"/></g>
+          <path class="mouth" d="M106 152q7 8 14 0q7 8 14 0"/>
+
+          <g class="whiskers">
+            <path d="M38 138l30 6M36 154l32-2M42 170l28-10"/>
+            <path d="M202 138l-30 6M204 154l-32-2M198 170l-28-10"/>
+          </g>
+        </g>
+      </svg>
+
+      <div class="caption">
+        <div class="state-label" id="state-label">Say hi to Pipecat</div>
+        <div class="state-sub" id="state-sub">Your local AI on a call. It hears you, reads your screen and can see through your camera.</div>
       </div>
-      <div class="row">
-        <label class="toggle"><input type="checkbox" id="screen" checked> Screen text</label>
-      </div>
-      <video id="preview" autoplay muted playsinline hidden></video>
 
-      <h2>Profile</h2>
-      <select id="profile"></select>
-      <p class="hint" id="profile-desc"></p>
+      <div class="work-chip" id="work-chip" hidden><span class="spinner"></span><span id="work-text">Working…</span></div>
 
-      <h2>Agent</h2>
-      <select id="thinker"></select>
-      <button id="cancel" class="ghost" disabled>Cancel running task</button>
+      <div class="seeing" id="seeing" hidden><span class="eye-ico">👁</span><span id="seeing-text"></span></div>
 
-      <h2>System</h2>
-      <dl class="status">
-        <dt>Memory free</dt><dd id="st-mem">–</dd>
-        <dt>MLX in use</dt><dd id="st-mlx">–</dd>
-        <dt>Power</dt><dd id="st-power">–</dd>
-        <dt>Thermal</dt><dd id="st-thermal">–</dd>
-        <dt>Vision rate</dt><dd id="st-vision">–</dd>
-      </dl>
+      <video id="preview" class="pip" autoplay muted playsinline hidden></video>
+
+      <nav class="dock" aria-label="Call controls">
+        <button class="round" id="mic-btn" title="Mute microphone" aria-pressed="true" disabled>
+          <svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path class="slash" d="M4 4l16 16"/></svg>
+        </button>
+        <button class="round" id="cam-btn" title="Camera" aria-pressed="false">
+          <svg viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="3"/><path d="M16 10l5-3v10l-5-3"/><path class="slash" d="M4 4l16 16"/></svg>
+        </button>
+        <button class="call" id="connect">
+          <span class="call-ico"><svg viewBox="0 0 24 24"><path d="M5 4h3l2 5-2 1a11 11 0 0 0 6 6l1-2 5 2v3a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/></svg></span>
+          <span class="call-text" id="connect-text">Start call</span>
+        </button>
+        <button class="round on" id="screen-btn" title="Share screen text" aria-pressed="true">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><path class="slash" d="M4 4l16 16"/></svg>
+        </button>
+        <button class="round" id="cancel" title="Stop the running task" disabled>
+          <svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
+        </button>
+      </nav>
     </section>
 
-    <section class="panel transcript">
-      <h2>Conversation</h2>
-      <div id="transcript" class="scroll" aria-live="polite">
-        <p class="empty">Connect, then just talk. The agent sees your screen text and, if you turn it on, your camera.</p>
+    <!-- ======================================================== side panel -->
+    <aside class="panel">
+      <div class="tabs" role="tablist">
+        <button role="tab" class="tab active" data-tab="chat">Chat</button>
+        <button role="tab" class="tab" data-tab="tasks">Tasks <span class="count" id="task-count" hidden>0</span></button>
+        <button role="tab" class="tab" data-tab="system">System</button>
+        <span class="tab-ink" aria-hidden="true"></span>
       </div>
-    </section>
 
-    <section class="panel side">
-      <h2>Tasks</h2>
-      <div id="tasks" class="scroll tasks"><p class="empty">Background tasks appear here.</p></div>
+      <div class="views">
+        <section class="view active" data-view="chat">
+          <div id="transcript" class="scroll chat" aria-live="polite">
+            <div class="empty-hero">
+              <div class="hello">How can I help you today?</div>
+              <div class="chips">
+                <span class="chip">“What's on my screen?”</span>
+                <span class="chip">“Why is this test failing?”</span>
+                <span class="chip">“Can you see me?”</span>
+                <span class="chip">“Switch to coding mode”</span>
+              </div>
+            </div>
+          </div>
+        </section>
 
-      <h2>Latency <span class="muted" id="lat-summary"></span></h2>
-      <div class="latency">
-        <div class="lat-legend">
-          <span class="k vad">turn end</span><span class="k stt">STT</span>
-          <span class="k llm">talker</span><span class="k tts">TTS</span>
-        </div>
-        <div id="latency"></div>
+        <section class="view" data-view="tasks">
+          <div id="tasks" class="scroll tasks"><p class="empty">Ask for real work (“look into utils dot py”) and Pipecat hands it to an agent in the background. Progress shows up here.</p></div>
+        </section>
+
+        <section class="view" data-view="system">
+          <div class="scroll system">
+            <label class="field">
+              <span class="label">Mode</span>
+              <select id="profile"></select>
+              <span class="hint" id="profile-desc"></span>
+            </label>
+            <label class="field">
+              <span class="label">Background agent</span>
+              <select id="thinker"></select>
+            </label>
+
+            <div class="stats">
+              <div class="stat"><span class="k">Free memory</span><span class="v" id="st-mem">–</span><span class="meter"><i id="st-mem-bar"></i></span></div>
+              <div class="stat"><span class="k">Models</span><span class="v" id="st-mlx">–</span></div>
+              <div class="stat"><span class="k">Power</span><span class="v" id="st-power">–</span></div>
+              <div class="stat"><span class="k">Thermal</span><span class="v" id="st-thermal">–</span></div>
+              <div class="stat wide"><span class="k">Vision rate</span><span class="v" id="st-vision">–</span></div>
+            </div>
+
+            <div class="lat-head"><span class="label">Response time</span><span class="hint" id="lat-summary"></span></div>
+            <div class="lat-legend">
+              <span class="k vad">turn end</span><span class="k stt">speech→text</span>
+              <span class="k llm">thinking</span><span class="k tts">voice</span>
+            </div>
+            <div id="latency" class="latency"><p class="empty">Talk to see how fast each reply was.</p></div>
+          </div>
+        </section>
       </div>
-    </section>
+    </aside>
   </main>
 
+  <div id="toasts" class="toasts" aria-live="polite"></div>
   <audio id="bot-audio" autoplay></audio>
   <script src="app.js"></script>
 </body>
