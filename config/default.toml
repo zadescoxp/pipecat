@@ -40,6 +40,13 @@ change_threshold = 6            # dHash Hamming distance that counts as "scene c
 color_threshold = 12.0          # or: mean abs diff of a 16x16 colour thumbnail (0-255)
 max_age_secs = 3.0              # camera counts as off if no frame for this long
 
+[screen]
+enabled = true                  # read the focused window (Accessibility text, OCR fallback)
+interval_secs = 1.0             # background snapshot rate (pre-captured, never after speech)
+max_chars = 1200                # cap per snapshot sent to the talker (~300 tokens)
+ocr_fallback = true             # Vision OCR when an app exposes no accessible text
+ignore_titles = ["Pipecat", "agentcall"]   # our own call page: keep reading the last real app
+
 [tts]
 model = "mlx-community/Kokoro-82M-bf16"
 voice = "af_heart"
