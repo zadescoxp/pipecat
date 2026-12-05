@@ -24,7 +24,8 @@ from pathlib import Path
 import aiohttp
 import numpy as np
 from aiortc import MediaStreamTrack, RTCPeerConnection, RTCSessionDescription
-from av import AudioFrame
+from av import AudioFrame, VideoFrame
+from PIL import Image, ImageDraw, ImageFont
 
 RATE = 48000
 FRAME = 960  # 20 ms
@@ -88,6 +89,40 @@ class FakeMic(MediaStreamTrack):
         return frame
 
 
+def scene(label: str, color: str) -> np.ndarray:
+    img = Image.new("RGB", (640, 480), "white")
+    d = ImageDraw.Draw(img)
+    d.ellipse([170, 90, 470, 390], fill=color)
+    try:
+        font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 56)
+    except OSError:
+        font = ImageFont.load_default()
+    d.text((180, 400), label, fill="black", font=font)
+    return np.asarray(img)
+
+
+class FakeCamera(MediaStreamTrack):
+    kind = "video"
+
+    def __init__(self):
+        super().__init__()
+        self.image = scene("APPLE", "red")
+        self._pts = 0
+        self._start: float | None = None
+
+    async def recv(self) -> VideoFrame:
+        if self._start is None:
+            self._start = time.time()
+        self._pts += 1
+        delay = self._start + self._pts / 5 - time.time()  # 5 fps
+        if delay > 0:
+            await asyncio.sleep(delay)
+        frame = VideoFrame.from_ndarray(self.image, format="rgb24")
+        frame.pts = self._pts
+        frame.time_base = fractions.Fraction(1, 5)
+        return frame
+
+
 class Recorder:
     def __init__(self, threshold: float = 300.0):
         self.threshold = threshold
@@ -148,6 +183,7 @@ async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://localhost:7860")
     ap.add_argument("--no-bargein", action="store_true")
+    ap.add_argument("--camera", action="store_true", help="send a fake camera and ask about it")
     args = ap.parse_args()
 
     questions = [
@@ -162,6 +198,17 @@ async def main():
     rec = Recorder()
     pc = RTCPeerConnection()
     pc.addTrack(mic)
+    cam = None
+    if args.camera:
+        cam = FakeCamera()
+        pc.addTrack(cam)
+        questions = [
+            "What do you see on my camera right now?",
+            "What color is it?",
+            "__SWAP__",
+            "And what about now? What is it?",
+            "Thanks, that's all.",
+        ]
 
     @pc.on("track")
     def on_track(track):
@@ -176,11 +223,17 @@ async def main():
         )
         ans = await r.json()
     await pc.setRemoteDescription(RTCSessionDescription(sdp=ans["sdp"], type=ans["type"]))
-    print("connected; waiting 2s for pipeline start")
-    await asyncio.sleep(2.0)
+    settle = 5.0 if args.camera else 2.0  # the client's video encoder stalls audio at start
+    print(f"connected; waiting {settle:.0f}s for pipeline start")
+    await asyncio.sleep(settle)
 
     results = []
     for q in questions:
+        if q == "__SWAP__":
+            cam.image = scene("BANANA", "gold")
+            print("  (camera scene changed)")
+            await asyncio.sleep(2.0)
+            continue
         dur = mic.say(tts_say(q))
         end = await wait_for(lambda: mic.speech_end_at, dur + 5)
         first = await wait_for(lambda e=end: rec.first_loud_after(e), 10)
@@ -190,7 +243,7 @@ async def main():
         await wait_for(lambda f=first or end: rec.silent_after(f), 20)
         await asyncio.sleep(0.8)
 
-    if not args.no_bargein:
+    if not args.no_bargein and not args.camera:
         dur = mic.say(tts_say(long_q))
         end = await wait_for(lambda: mic.speech_end_at, dur + 5)
         first = await wait_for(lambda e=end: rec.first_loud_after(e), 10)
