@@ -35,7 +35,8 @@ ToolSource = Callable[
 SYSTEM = """You are a background agent working for a user who is on a live voice call with \
 an assistant. The assistant handed you a task. Work it out carefully and reply with your \
 final answer. Start with ONE short plain sentence that summarizes the outcome (it will be \
-read aloud), then the details. You can't modify files; if a change is needed, show the \
+read aloud), then the details. If the task wording disagrees with the user's own \
+words, do what the user said. You can't modify files; if a change is needed, show the \
 exact code to change. {fmt}{tools}"""
 
 TOOLS_RULE = (
