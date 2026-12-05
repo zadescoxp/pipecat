@@ -139,3 +139,14 @@ async def test_cancel_and_confirmation_intercepts():
     assert await c.intercept("no") == "Okay, I won't do that."
     assert await ask is False
     await c.stop()
+
+
+async def test_ui_thinker_choice_beats_profile_default():
+    c, adapters, _, _ = make_controller()
+    await c.intercept("switch to trading mode")  # trading's default thinker is local
+    assert c.set_default_thinker("claude_code")
+    await c.delegate("Look into the chart", "", "look into the chart")
+    await asyncio.sleep(0.05)
+    assert [t.instruction for t in adapters["claude_code"].tasks] == ["Look into the chart"]
+    assert adapters["local"].tasks == []
+    await c.stop()
