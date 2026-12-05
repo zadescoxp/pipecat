@@ -89,6 +89,10 @@ class TalkerModel:
         self.model, self.processor = run_mlx_sync(load_vlm, repo)
         self.enable_thinking = enable_thinking
         self.tools = tools  # rendered into every prompt (stable, so it stays cached)
+        # With thinking off, a stray </think> in a reply makes the chat template re-render
+        # history differently (it treats it as a reasoning delimiter), which breaks the
+        # cached prefix; it also tends to start a second reply. Never generate them.
+        self._banned = [] if enable_thinking else self._single_token_ids("<think>", "</think>")
         logger.info(f"Talker {repo} loaded in {time.perf_counter() - t:.1f}s")
 
     def format_prompt(self, messages: list[dict[str, str]]) -> str:
@@ -102,6 +106,21 @@ class TalkerModel:
             enable_thinking=self.enable_thinking,
             **kw,
         )
+
+    def _single_token_ids(self, *texts: str) -> list[int]:
+        ids = []
+        for t in texts:
+            enc = self.encode(t)
+            if len(enc) == 1:
+                ids.append(enc[0])
+        return ids
+
+    def _ban_tokens(self, _tokens: Any, logits: Any) -> Any:
+        import mlx.core as mx
+
+        mask = mx.zeros(logits.shape, dtype=logits.dtype)
+        mask[..., self._banned] = -mx.inf
+        return logits + mask
 
     def encode(self, text: str) -> list[int]:
         tok = getattr(self.processor, "tokenizer", self.processor)
@@ -121,6 +140,9 @@ class TalkerModel:
         image: Any = None,
         **kw: Any,
     ):
+        procs = list(kw.pop("logits_processors", None) or [])
+        if self._banned:
+            procs.append(self._ban_tokens)
         return stream_generate(
             self.model,
             self.processor,
@@ -129,6 +151,7 @@ class TalkerModel:
             max_tokens=max_tokens,
             temperature=temperature,
             prompt_cache_state=cache,
+            logits_processors=procs or None,
             **kw,
         )
 
