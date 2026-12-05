@@ -9,6 +9,7 @@ Models are loaded once by `Models.load()` and shared across calls.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,8 +35,11 @@ from agentcall.agents.manager import TaskManager
 from agentcall.audio.stt import ParakeetModel, ParakeetSTTService
 from agentcall.audio.tts import KokoroModel, KokoroTTSService
 from agentcall.config import ROOT
+from agentcall.metrics.guard import MemoryGuard
 from agentcall.metrics.latency import LatencyObserver
 from agentcall.metrics.memory import log_memory
+from agentcall.metrics.monitor import CallMonitor
+from agentcall.metrics.power import VisionRates
 from agentcall.mlx_worker import run_mlx_sync
 from agentcall.profiles.loader import Profile, ProfileManager
 from agentcall.talker.extras import CameraProvider, ProfileHintProvider
@@ -147,12 +151,14 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
         else:
             logger.warning(f"Default thinker '{th['default']}' unavailable; delegation off")
 
+    guard = MemoryGuard.from_config(cfg)
     controller = CallController(
         manager=manager,
         profiles=profiles,
         mcp=mcp,
         cwd=str((ROOT / cfg.get("thinker", {}).get("workspace", ".")).resolve()),
         grounding=screen.grounding if screen is not None else None,
+        local_gate=guard.can_start_local_thinker,
     )
 
     def talker_tools() -> list[dict] | None:
@@ -200,7 +206,7 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
     pipeline = Pipeline(
         [
             transport.input(),
-            FrameBufferProcessor(frames, sources=("camera",)),
+            frame_proc := FrameBufferProcessor(frames, sources=("camera",)),
             stt,
             aggregators.user(),
             llm,
@@ -222,7 +228,53 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
         ),
         observers=[latency, speaking := SpeakingState()],
     )
-    controller.attach(call_hooks(task, speaking))
+    hooks = call_hooks(task, speaking)
+    controller.attach(hooks)
+
+    def send_ui(row: dict) -> None:
+        asyncio.ensure_future(hooks.to_ui(row))
+
+    latency.on_report = send_ui
+
+    def apply_rates(rates: VisionRates) -> None:
+        frame_proc.min_interval = rates.camera_interval
+        if screen is not None:
+            screen.interval = rates.screen_interval
+
+    power_cfg = {
+        "camera_fps": cam["fps"],
+        "screen_interval_secs": scr["interval_secs"],
+        **cfg.get("power", {}),
+    }
+    monitor = CallMonitor(
+        guard=guard,
+        power_cfg=power_cfg,
+        apply_rates=apply_rates,
+        send=hooks.to_ui,
+        task_running=controller.has_running,
+        extra=controller.status,
+        interval=cfg.get("power", {}).get("check_interval_secs", 5.0),
+    )
+
+    @task.rtvi.event_handler("on_client_message")
+    async def _on_ui_message(_rtvi, msg):
+        """Controls from the call UI (see ui/static/app.js)."""
+        data = msg.data or {}
+        if msg.type == "switch-profile":
+            await hooks.say(await controller.switch_profile(str(data.get("name", ""))))
+        elif msg.type == "set-source":
+            on = bool(data.get("enabled"))
+            if data.get("source") == "camera" and camera is not None:
+                camera.enabled = on
+            elif data.get("source") == "screen" and screen is not None:
+                screen.enabled = on
+            logger.info(f"UI: {data.get('source')} {'on' if on else 'off'}")
+        elif msg.type == "set-thinker":
+            controller.set_default_thinker(str(data.get("name", "")))
+        elif msg.type == "cancel-task":
+            if await controller.cancel():
+                await hooks.say("Okay, I stopped that task.")
+        await monitor.tick()
 
     async def on_profile(profile: Profile) -> None:
         logger.info(f"Profile -> {profile.name} (vision {profile.vision})")
@@ -237,12 +289,14 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
         logger.info("Client connected")
         if screen is not None:
             await screen.start()
+        await monitor.start()
 
     @transport.event_handler("on_client_disconnected")
     async def _on_disconnected(_transport, _client):
         logger.info(f"Client disconnected. Latency: {latency.summary()}")
         if screen is not None:
             await screen.stop()
+        await monitor.stop()
         await controller.stop()
         log_memory("call end", cfg["memory"]["warn_free_gb"])
         await task.cancel()
