@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import shutil
 from collections import deque
 from collections.abc import AsyncIterator
@@ -20,21 +21,10 @@ from typing import Any
 from loguru import logger
 
 from agentcall.agents.base import AgentTask
+from agentcall.profiles.formats import format_instruction
 
 LINE_LIMIT = 16 * 1024 * 1024  # tool results can be big single lines
 
-FORMATS = {
-    "freeform": "",
-    "task_report": (
-        "Format the answer as a task report: Done (what you did or found), Changes "
-        "(files/items changed), Check next."
-    ),
-    "analysis": (
-        "Format the answer as: Context (what was looked at), Evidence (data from tools, "
-        "with sources), Interpretation / scenarios, What would change this view, Open "
-        "questions. Exact numbers must come from tool data, never guessed."
-    ),
-}
 
 VOICE_NOTE = (
     "You were handed this task by a voice assistant on a live call. Start your final "
@@ -48,9 +38,8 @@ def task_prompt(task: AgentTask) -> str:
     parts = [f"Task: {task.instruction}"]
     if task.context:
         parts.append(f"Context from the call (recent transcript and screen):\n{task.context}")
-    fmt = FORMATS.get(task.answer_format, "")
-    if fmt:
-        parts.append(fmt)
+    if task.answer_format != "freeform":
+        parts.append(format_instruction(task.answer_format))
     parts.append(VOICE_NOTE)
     return "\n\n".join(parts)
 
@@ -65,9 +54,17 @@ def require_binary(command: str) -> str:
 class JsonlProcess:
     """A subprocess whose stdout is JSON lines."""
 
-    def __init__(self, cmd: list[str], *, cwd: str | None, stdin: bool = False):
+    def __init__(
+        self,
+        cmd: list[str],
+        *,
+        cwd: str | None,
+        stdin: bool = False,
+        env: dict[str, str] | None = None,
+    ):
         self.cmd = cmd
         self.cwd = cwd
+        self.env = {**os.environ, **env} if env else None
         self._stdin = stdin
         self.proc: asyncio.subprocess.Process | None = None
         self.stderr_tail: deque[str] = deque(maxlen=20)
@@ -82,6 +79,7 @@ class JsonlProcess:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=LINE_LIMIT,
+            env=self.env,
         )
         self._stderr_task = asyncio.create_task(self._drain_stderr())
 
