@@ -1,0 +1,54 @@
+# agentcall default config. Every model name, threshold and backend choice lives here.
+# Override per machine with config/local.toml (git-ignored) or AGENTCALL_CONFIG=path.
+
+[app]
+host = "localhost"
+port = 7860
+dev_mode = true                 # print per-turn latency breakdown
+
+[audio]
+in_sample_rate = 16000
+out_sample_rate = 24000         # Kokoro native rate
+
+[vad]                           # Silero
+confidence = 0.7
+start_secs = 0.2
+stop_secs = 0.2                 # short: Smart Turn decides the real end of turn
+min_volume = 0.6
+
+[turn]
+detector = "smart_turn_v3"      # Pipecat LocalSmartTurnAnalyzerV3
+stop_secs = 2.0                 # max silence before forcing end of turn when Smart Turn says "incomplete"
+
+[stt]
+backend = "parakeet"            # parakeet | mlx_whisper
+model = "mlx-community/parakeet-tdt-0.6b-v3"
+
+[talker]
+model = "mlx-community/Qwen3.5-2B-MLX-4bit"   # 1.7 GB, ~83 tok/s. Quality option: Qwen3.5-4B-MLX-4bit (3.0 GB, ~35 tok/s)
+max_tokens = 200
+temperature = 0.7
+history_turns = 12              # user+assistant pairs kept in context
+enable_thinking = false
+prompt_cache = true             # reuse KV cache across turns
+
+[tts]
+model = "mlx-community/Kokoro-82M-bf16"
+voice = "af_heart"
+lang_code = "a"                 # Kokoro: a = American English
+speed = 1.0
+
+[memory]
+warn_free_gb = 1.5
+wire_models = true              # pin realtime model weights in RAM (no compression/paging)
+
+# ---- Phase 4+ (not used yet) ----
+[thinkers.local]
+base_url = "http://localhost:11434/v1"
+model = "qwen2.5-coder:7b"
+keep_alive = "5m"
+
+[thinkers.openrouter]
+base_url = "https://openrouter.ai/api/v1"
+model = ""
+api_key_env = "OPENROUTER_API_KEY"
