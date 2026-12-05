@@ -217,7 +217,7 @@ class ScreenReader:
     def __init__(
         self,
         *,
-        ignore_titles: tuple[str, ...] = ("Pipecat", "agentcall"),
+        ignore_titles: tuple[str, ...] = ("Pipecat · Call", "agentcall"),
         max_nodes: int = 3000,
         time_budget: float = 0.4,
         ocr_min_chars: int = 40,
