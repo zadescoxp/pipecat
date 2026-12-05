@@ -34,8 +34,10 @@ from agentcall.config import ROOT
 from agentcall.metrics.latency import LatencyObserver
 from agentcall.metrics.memory import log_memory
 from agentcall.mlx_worker import run_mlx_sync
+from agentcall.talker.extras import CameraProvider
 from agentcall.talker.llm import MLXTalkerService, TalkerModel
 from agentcall.talker.prompts import TALKER_SYSTEM_PROMPT
+from agentcall.vision.frame_buffer import FrameBuffer, FrameBufferProcessor
 
 
 @dataclass
@@ -82,6 +84,14 @@ def vad_analyzer(cfg: dict[str, Any]) -> SileroVADAnalyzer:
 
 
 async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]) -> None:
+    cam = cfg["camera"]
+    frames = FrameBuffer(
+        max_edge=cam["max_edge"],
+        change_threshold=cam["change_threshold"],
+        color_threshold=cam["color_threshold"],
+        max_age=cam["max_age_secs"],
+    )
+    providers = [CameraProvider(frames)] if cam["enabled"] else []
     stt = ParakeetSTTService(model=models.stt)
     talker_cfg = cfg["talker"]
     llm = MLXTalkerService(
@@ -91,6 +101,7 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
         temperature=talker_cfg["temperature"],
         history_turns=talker_cfg["history_turns"],
         prompt_cache=talker_cfg["prompt_cache"],
+        providers=providers,
     )
     tts = KokoroTTSService(model=models.tts)
 
@@ -109,6 +120,7 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
     pipeline = Pipeline(
         [
             transport.input(),
+            FrameBufferProcessor(frames, sources=("camera",)),
             stt,
             aggregators.user(),
             llm,
