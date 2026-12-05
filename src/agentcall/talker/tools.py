@@ -1,0 +1,79 @@
+"""Talker tools: hand work to the thinker, cancel it.
+
+The talker (a small fast model) never does real work itself. When the user asks for
+something that needs editing, running, research or live data it calls delegate_task,
+says a short acknowledgement and keeps talking. Cancelling is also matched
+deterministically on the transcript, so "cancel that" works even if the model misses it.
+"""
+
+from __future__ import annotations
+
+import re
+
+DELEGATE_TASK = {
+    "type": "function",
+    "function": {
+        "name": "delegate_task",
+        "description": (
+            "Hand real work to a background agent: editing or writing code, running tests "
+            "or scripts, research, multi-step analysis, looking up live data or files. "
+            "Not for chit-chat or simple questions you can answer yourself."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "instruction": {
+                    "type": "string",
+                    "description": "Clear, self-contained description of the work to do",
+                }
+            },
+            "required": ["instruction"],
+        },
+    },
+}
+
+CANCEL_TASK = {
+    "type": "function",
+    "function": {
+        "name": "cancel_task",
+        "description": "Cancel the running background task when the user asks to stop it.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+
+TALKER_TOOLS = [DELEGATE_TASK, CANCEL_TASK]
+
+DELEGATION_PROMPT = """
+Background agent:
+- You can't edit files, run code, browse or look things up yourself. For any of that
+  (fixing or writing code, running tests, scripts, research, analysis, live data or
+  file contents) call delegate_task with a clear instruction. Say a very short
+  acknowledgement first. Then keep talking normally; results come back later.
+- Files, code and data the user mentions can be read by the background agent even if
+  they aren't in the screen text: delegate instead of saying you can't see them.
+- For chit-chat and simple questions you already know, just answer.
+- A message starting with "[task" is a background task update, not the user speaking.
+  Tell the user the outcome in one or two short spoken sentences. Never call a tool
+  in reply to it.
+Examples:
+User: Fix the bug in utils.py.
+Assistant: On it, fixing utils.py.
+<tool_call>
+<function=delegate_task>
+<parameter=instruction>
+Fix the bug in utils.py
+</parameter>
+</function>
+</tool_call>
+User: What's two plus two?
+Assistant: Four.
+"""
+
+_CANCEL = re.compile(
+    r"\b(cancel|abort)\b|\b(stop|kill|forget)\b.{0,20}\b(task|job|agent|working on|that task)\b",
+    re.I,
+)
+
+
+def is_cancel_request(text: str) -> bool:
+    return bool(_CANCEL.search(text or ""))
