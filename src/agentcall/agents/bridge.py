@@ -161,6 +161,7 @@ class CallController:
         local_gate: Callable[[], Awaitable[tuple[bool, str]]] | None = None,
     ):
         self.manager = manager
+        self.user_thinker: str | None = None
         self.profiles = profiles
         self.mcp = mcp
         self.cwd = cwd
@@ -219,6 +220,7 @@ class CallController:
         ):
             return False
         self.manager.default = name
+        self.user_thinker = name  # the user's own choice beats the profile's default
         logger.info(f"Default thinker -> {name}")
         return True
 
@@ -256,7 +258,10 @@ class CallController:
             cwd=self.cwd,
         )
         available = set(self.manager.adapters)
+        # Named out loud > picked in the UI > the profile's default.
         backend = pick_backend(f"{user_text} {instruction}", available)
+        if backend is None and self.user_thinker in available:
+            backend = self.user_thinker
         if backend is None and p is not None and p.thinker in available:
             backend = p.thinker
         if (backend or self.manager.default) == "local" and self.local_gate is not None:
