@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -24,6 +25,21 @@ from agentcall.agents.base import AgentAdapter, AgentEvent, AgentTask
 
 SPOKEN_RESULT_CHARS = 700  # what the talker sees; the UI gets everything
 
+# Errors that mean the backend can't work at all this session (not a task problem).
+BACKEND_BROKEN = re.compile(
+    r"authenticat|oauth|log ?in|not logged|api key|unauthori[sz]ed|401|403|"
+    r"not installed|not on path|connection refused",
+    re.I,
+)
+
+NICE_NAMES = {
+    "claude_code": "Claude Code",
+    "codex": "Codex",
+    "gemini_cli": "Gemini",
+    "openrouter": "OpenRouter",
+    "local": "the local model",
+}
+
 
 @dataclass
 class TaskInfo:
@@ -33,6 +49,7 @@ class TaskInfo:
     started: float = field(default_factory=time.time)
     last_spoken: float = field(default_factory=time.time)
     done: bool = False
+    task: AgentTask | None = None
 
 
 @dataclass
@@ -61,20 +78,30 @@ class TaskManager:
         self.hooks: CallHooks | None = None
         self._consumers: dict[str, asyncio.Task] = {}
         self._log_path = log_path
+        self.unavailable: dict[str, str] = {}  # backend -> why (for this session)
 
     def running(self) -> list[TaskInfo]:
         return [t for t in self.tasks.values() if not t.done]
 
     async def delegate(self, task: AgentTask, backend: str | None = None) -> str:
         name = backend or self.default
-        adapter = self.adapters.get(name) or self.adapters[self.default]
+        if name in self.unavailable or name not in self.adapters:
+            name = self.fallback(name)
+        adapter = self.adapters[name]
         task_id = await adapter.submit(task)
-        info = TaskInfo(task_id, adapter.name, task.instruction)
+        info = TaskInfo(task_id, adapter.name, task.instruction, task=task)
         self.tasks[task_id] = info
         self._consumers[task_id] = asyncio.create_task(self._consume(adapter, info))
         logger.info(f"[task {task_id}] {adapter.name}: {task.instruction}")
         await self._ui(AgentEvent(task_id, "progress", f"started on {adapter.name}"), info)
         return task_id
+
+    def fallback(self, broken: str) -> str:
+        """A working backend to use instead of `broken` (local first)."""
+        for name in ("local", self.default, *self.adapters):
+            if name != broken and name in self.adapters and name not in self.unavailable:
+                return name
+        return broken
 
     async def cancel_latest(self) -> TaskInfo | None:
         running = self.running()
@@ -102,8 +129,29 @@ class TaskManager:
                 await self._deliver(info, f"[task result] {_clip(ev.text)}")
             elif ev.kind == "error" and ev.text != "cancelled":
                 info.done = True
+                if await self._retry_elsewhere(info, ev.text):
+                    return
                 await self._deliver(info, f"[task failed] {_clip(ev.text)}")
         info.done = True
+
+    async def _retry_elsewhere(self, info: TaskInfo, error: str) -> bool:
+        """The backend itself is broken (e.g. not signed in): rerun on another one."""
+        if info.task is None or not BACKEND_BROKEN.search(error):
+            return False
+        self.unavailable[info.backend] = error[:200]
+        if self.default == info.backend:
+            self.default = self.fallback(info.backend)
+        other = self.fallback(info.backend)
+        if other == info.backend:
+            return False
+        logger.warning(f"[task {info.id}] {info.backend} unavailable ({error[:80]}); -> {other}")
+        if self.hooks is not None:
+            await self.hooks.say(
+                f"{NICE_NAMES.get(info.backend, info.backend)} isn't available right now, "
+                f"so I'm using {NICE_NAMES.get(other, other)} instead."
+            )
+        await self.delegate(info.task, other)
+        return True
 
     async def _maybe_progress(self, info: TaskInfo) -> None:
         h = self.hooks
