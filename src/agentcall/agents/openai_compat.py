@@ -25,24 +25,12 @@ from agentcall.agents.toolcalls import ToolCall, parse_tool_calls, strip_tool_ca
 from agentcall.agents.workspace_tools import SCHEMAS as WORKSPACE_SCHEMAS
 from agentcall.agents.workspace_tools import WorkspaceTools
 from agentcall.metrics.memory import log_memory
+from agentcall.profiles.formats import format_instruction
 
 # (schemas, executor) for extra tools, e.g. MCP. executor(name, args) -> result text.
 ToolSource = Callable[
     [AgentTask], tuple[list[dict[str, Any]], Callable[[str, dict], Awaitable[str]]]
 ]
-
-FORMAT_INSTRUCTIONS = {
-    "freeform": "Answer directly and completely.",
-    "task_report": (
-        "Answer as a task report with sections: Done (what you did or found), "
-        "Changes (files/items, with exact code if you propose edits), Check next."
-    ),
-    "analysis": (
-        "Answer with sections: Context (what was looked at), Evidence (data from tools, "
-        "with sources), Interpretation / scenarios, What would change this view, "
-        "Open questions. Exact numbers must come from tool data, never guessed."
-    ),
-}
 
 SYSTEM = """You are a background agent working for a user who is on a live voice call with \
 an assistant. The assistant handed you a task. Work it out carefully and reply with your \
@@ -127,7 +115,7 @@ class OpenAICompatAdapter(QueueAdapter):
         if self._extra_tools is not None:
             extra_schemas, extra_exec = self._extra_tools(task)
             tools += extra_schemas
-        fmt = FORMAT_INSTRUCTIONS.get(task.answer_format, FORMAT_INSTRUCTIONS["freeform"])
+        fmt = format_instruction(task.answer_format)
         user = f"Task: {task.instruction}"
         if task.cwd:
             user += f"\nWorkspace: {task.cwd}"
