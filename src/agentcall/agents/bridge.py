@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from loguru import logger
@@ -25,10 +26,35 @@ from pipecat.pipeline.task import PipelineTask
 from pipecat.processors.frameworks.rtvi.frames import RTVIServerMessageFrame
 
 from agentcall.agents.base import AgentAdapter, AgentTask
+from agentcall.agents.claude_code import ClaudeCodeAdapter
+from agentcall.agents.codex import CodexAdapter
+from agentcall.agents.gemini_cli import GeminiCLIAdapter
 from agentcall.agents.manager import CallHooks, TaskManager
 from agentcall.agents.openai_compat import OpenAICompatAdapter
 
 OPENAI_COMPAT = {"local", "openrouter"}
+CLI_KINDS = {
+    "claude_code": ClaudeCodeAdapter,
+    "codex": CodexAdapter,
+    "gemini_cli": GeminiCLIAdapter,
+}
+
+# Spoken names -> backend key, matched on the user's words ("ask Claude Code to ...").
+BACKEND_ALIASES: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\bclaude(?: code)?\b", re.I), "claude_code"),
+    (re.compile(r"\bcodex\b", re.I), "codex"),
+    (re.compile(r"\bgemini\b", re.I), "gemini_cli"),
+    (re.compile(r"\bopen ?router\b", re.I), "openrouter"),
+    (re.compile(r"\b(local|ollama|offline) (model|agent)\b", re.I), "local"),
+]
+
+
+def pick_backend(text: str, available: set[str]) -> str | None:
+    """The backend the user named, if any and if it's available."""
+    for pattern, key in BACKEND_ALIASES:
+        if pattern.search(text or "") and key in available:
+            return key
+    return None
 
 
 def build_adapters(cfg: dict[str, Any]) -> dict[str, AgentAdapter]:
@@ -36,14 +62,18 @@ def build_adapters(cfg: dict[str, Any]) -> dict[str, AgentAdapter]:
     for name, tcfg in cfg.get("thinkers", {}).items():
         kind = tcfg.get("kind", "openai_compat" if name in OPENAI_COMPAT else name)
         try:
+            if not tcfg.get("enabled", True):
+                continue
             if kind == "openai_compat":
                 if not tcfg.get("model"):
                     logger.info(f"thinker '{name}' has no model configured; skipped")
                     continue
                 adapters[name] = OpenAICompatAdapter.from_config(name, tcfg)
+            elif kind in CLI_KINDS:
+                adapters[name] = CLI_KINDS[kind].from_config(name, tcfg)
             else:
-                logger.debug(f"thinker '{name}' (kind {kind}) not available yet")
-        except RuntimeError as e:  # missing API key etc.
+                logger.warning(f"thinker '{name}' has unknown kind '{kind}'")
+        except RuntimeError as e:  # missing API key, CLI not installed, ...
             logger.info(f"thinker '{name}' skipped: {e}")
     return adapters
 
@@ -102,7 +132,7 @@ class TalkerTaskHandler:
     def has_running(self) -> bool:
         return bool(self.manager.running())
 
-    async def delegate(self, instruction: str, context: str) -> None:
+    async def delegate(self, instruction: str, context: str, user_text: str = "") -> None:
         task = AgentTask(
             instruction=instruction,
             context=context,
@@ -111,8 +141,9 @@ class TalkerTaskHandler:
             answer_format=self.answer_format,
             cwd=self.cwd,
         )
+        backend = pick_backend(f"{user_text} {instruction}", set(self.manager.adapters))
         try:
-            await self.manager.delegate(task)
+            await self.manager.delegate(task, backend)
         except Exception as e:  # noqa: BLE001
             logger.exception("delegate failed")
             if self.manager.hooks:
