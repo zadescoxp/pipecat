@@ -1,0 +1,151 @@
+"""Runs thinker tasks for the call and turns their events into speech and UI updates.
+
+- delegate(): submit to the configured backend, return at once (the talker already
+  acknowledged out loud).
+- progress/tool events: at most one short spoken update every `progress_interval`
+  seconds, and only while neither the user nor the bot is speaking.
+- result/error: injected into the talker's context as a "[task ...]" message and the
+  talker is asked to summarize it in one or two sentences. The full output goes to the
+  UI (RTVI server message) and logs/tasks.jsonl.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from loguru import logger
+
+from agentcall.agents.base import AgentAdapter, AgentEvent, AgentTask
+
+SPOKEN_RESULT_CHARS = 700  # what the talker sees; the UI gets everything
+
+
+@dataclass
+class TaskInfo:
+    id: str
+    backend: str
+    instruction: str
+    started: float = field(default_factory=time.time)
+    last_spoken: float = field(default_factory=time.time)
+    done: bool = False
+
+
+@dataclass
+class CallHooks:
+    """How the manager reaches the call (provided by the pipeline)."""
+
+    say: Callable[[str], Awaitable[None]]  # speak a short fixed line
+    inject_result: Callable[[str], Awaitable[None]]  # add to context + let the talker speak
+    to_ui: Callable[[dict], Awaitable[None]]  # full event to the client UI
+    can_speak: Callable[[], bool]  # neither user nor bot is speaking
+
+
+class TaskManager:
+    def __init__(
+        self,
+        adapters: dict[str, AgentAdapter],
+        default: str,
+        *,
+        progress_interval: float = 10.0,
+        log_path: Path | None = None,
+    ):
+        self.adapters = adapters
+        self.default = default
+        self.progress_interval = progress_interval
+        self.tasks: dict[str, TaskInfo] = {}
+        self.hooks: CallHooks | None = None
+        self._consumers: dict[str, asyncio.Task] = {}
+        self._log_path = log_path
+
+    def running(self) -> list[TaskInfo]:
+        return [t for t in self.tasks.values() if not t.done]
+
+    async def delegate(self, task: AgentTask, backend: str | None = None) -> str:
+        name = backend or self.default
+        adapter = self.adapters.get(name) or self.adapters[self.default]
+        task_id = await adapter.submit(task)
+        info = TaskInfo(task_id, adapter.name, task.instruction)
+        self.tasks[task_id] = info
+        self._consumers[task_id] = asyncio.create_task(self._consume(adapter, info))
+        logger.info(f"[task {task_id}] {adapter.name}: {task.instruction}")
+        await self._ui(AgentEvent(task_id, "progress", f"started on {adapter.name}"), info)
+        return task_id
+
+    async def cancel_latest(self) -> TaskInfo | None:
+        running = self.running()
+        if not running:
+            return None
+        info = max(running, key=lambda t: t.started)
+        await self.adapters[info.backend].cancel(info.id)
+        info.done = True
+        logger.info(f"[task {info.id}] cancelled by user")
+        return info
+
+    async def stop(self) -> None:
+        for t in self._consumers.values():
+            t.cancel()
+        for a in self.adapters.values():
+            await a.stop()
+
+    async def _consume(self, adapter: AgentAdapter, info: TaskInfo) -> None:
+        async for ev in adapter.events(info.id):
+            await self._ui(ev, info)
+            if ev.kind in ("progress", "tool"):
+                await self._maybe_progress(info)
+            elif ev.kind == "result":
+                info.done = True
+                await self._deliver(info, f"[task result] {_clip(ev.text)}")
+            elif ev.kind == "error" and ev.text != "cancelled":
+                info.done = True
+                await self._deliver(info, f"[task failed] {_clip(ev.text)}")
+        info.done = True
+
+    async def _maybe_progress(self, info: TaskInfo) -> None:
+        h = self.hooks
+        now = time.time()
+        if h is None or now - info.last_spoken < self.progress_interval or not h.can_speak():
+            return
+        info.last_spoken = now
+        await h.say("Still working on that.")
+
+    async def _deliver(self, info: TaskInfo, text: str) -> None:
+        h = self.hooks
+        if h is None:
+            return
+        # Don't talk over the user: wait (up to a minute) for a quiet moment.
+        for _ in range(600):
+            if h.can_speak():
+                break
+            await asyncio.sleep(0.1)
+        took = time.time() - info.started
+        await h.inject_result(f"{text}\n(task: {info.instruction}; took {took:.0f}s)")
+
+    async def _ui(self, ev: AgentEvent, info: TaskInfo) -> None:
+        row = {
+            "type": "task",
+            "id": ev.task_id,
+            "backend": info.backend,
+            "kind": ev.kind,
+            "text": ev.text,
+            "instruction": info.instruction,
+            "ts": time.time(),
+        }
+        if self._log_path:
+            self._log_path.parent.mkdir(parents=True, exist_ok=True)
+            with self._log_path.open("a") as f:
+                f.write(json.dumps(row) + "\n")
+        if self.hooks is not None:
+            try:
+                await self.hooks.to_ui(row)
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"task UI update failed: {e}")
+
+
+def _clip(text: str) -> str:
+    text = text.strip()
+    return text if len(text) <= SPOKEN_RESULT_CHARS else text[:SPOKEN_RESULT_CHARS] + " ..."
