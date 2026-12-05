@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#06070f">
   <title>Pipecat · Call</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M12 30 16 6l14 14h4L48 6l4 24c0 16-9 26-20 26S12 46 12 30z' fill='%238b5cf6'/%3E%3Ccircle cx='24' cy='32' r='4' fill='%2306070f'/%3E%3Ccircle cx='40' cy='32' r='4' fill='%2306070f'/%3E%3C/svg%3E">
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -13,18 +13,13 @@
 
   <!-- splash while config loads -->
   <div id="splash" class="splash" aria-hidden="true">
-    <div class="splash-ring"></div>
+    <div class="splash-logo"><img src="logo.svg" alt="" width="72" height="72"><span class="splash-ring"></span></div>
     <div class="splash-text">Waking up Pipecat…</div>
   </div>
 
   <header class="topbar">
     <div class="brand">
-      <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
-        <defs><linearGradient id="bm" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c4b5fd"/><stop offset="1" stop-color="#7c3aed"/></linearGradient></defs>
-        <path d="M12 30 16 6l14 14h4L48 6l4 24c0 16-9 26-20 26S12 46 12 30z" fill="url(#bm)"/>
-        <circle cx="24" cy="32" r="4" fill="#0b0820"/><circle cx="40" cy="32" r="4" fill="#0b0820"/>
-        <path d="M28 41q4 4 8 0" stroke="#0b0820" stroke-width="2.5" fill="none" stroke-linecap="round"/>
-      </svg>
+      <img class="brand-mark" src="logo.svg" alt="" width="34" height="34">
       <span class="brand-name">Pipecat</span>
       <span class="brand-tag">local · private</span>
     </div>
@@ -46,54 +41,42 @@
 
       <svg class="cat" id="cat" viewBox="0 0 240 240" role="img" aria-label="Pipecat mascot">
         <defs>
-          <linearGradient id="fur" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stop-color="#ddd6fe"/>
-            <stop offset=".55" stop-color="#a78bfa"/>
-            <stop offset="1" stop-color="#7c3aed"/>
+          <linearGradient id="face" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#ffffff"/>
+            <stop offset="1" stop-color="#d9c8ff"/>
           </linearGradient>
-          <linearGradient id="ear-in" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stop-color="#f9a8d4"/><stop offset="1" stop-color="#ec4899"/>
-          </linearGradient>
-          <radialGradient id="shine" cx=".35" cy=".25" r=".6">
-            <stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
-          </radialGradient>
         </defs>
 
-        <ellipse class="cat-shadow" cx="120" cy="222" rx="58" ry="8"/>
+        <ellipse class="cat-shadow" cx="120" cy="226" rx="62" ry="8"/>
 
         <g class="cat-body">
           <g class="thought" aria-hidden="true">
-            <circle cx="186" cy="52" r="6"/><circle cx="202" cy="34" r="8"/><circle cx="222" cy="12" r="10"/>
+            <circle cx="200" cy="58" r="6"/><circle cx="214" cy="38" r="8.5"/><circle cx="230" cy="14" r="11"/>
           </g>
 
           <g class="ear ear-l">
-            <path d="M52 104 62 28q2-8 9-3l44 40z" fill="url(#fur)"/>
-            <path d="M64 86 70 44l28 24z" fill="url(#ear-in)" opacity=".85"/>
+            <path class="ink" d="M58 106V50c0-10 9-14 17-8l37 30z"/>
+            <path d="M70 86V60l22 18z" fill="#ff9ad5"/>
           </g>
           <g class="ear ear-r">
-            <path d="M188 104 178 28q-2-8-9-3l-44 40z" fill="url(#fur)"/>
-            <path d="M176 86 170 44l-28 24z" fill="url(#ear-in)" opacity=".85"/>
+            <path class="ink" d="M182 106V50c0-10-9-14-17-8l-37 30z"/>
+            <path d="M170 86V60l-22 18z" fill="#ff9ad5"/>
           </g>
 
-          <ellipse cx="120" cy="128" rx="80" ry="70" fill="url(#fur)"/>
-          <ellipse cx="120" cy="128" rx="80" ry="70" fill="url(#shine)"/>
+          <path class="head-shadow" d="M44 146c-4-38 16-68 76-70 60 2 80 32 76 70-4 44-36 68-76 68s-72-24-76-68z"/>
+          <path class="ink" d="M44 138c-4-38 16-68 76-70 60 2 80 32 76 70-4 44-36 68-76 68s-72-24-76-68z"/>
+          <ellipse cx="84" cy="98" rx="20" ry="8" fill="#fff" opacity=".85" transform="rotate(-22 84 98)"/>
 
-          <ellipse class="cheek" cx="74" cy="152" rx="13" ry="8"/>
-          <ellipse class="cheek" cx="166" cy="152" rx="13" ry="8"/>
+          <ellipse class="cheek" cx="70" cy="166" rx="12" ry="7"/>
+          <ellipse class="cheek" cx="170" cy="166" rx="12" ry="7"/>
 
           <g class="eyes">
-            <g class="eye eye-l"><ellipse cx="88" cy="120" rx="13" ry="16"/><circle class="glint" cx="93" cy="113" r="4.5"/><circle class="glint" cx="84" cy="127" r="2"/></g>
-            <g class="eye eye-r"><ellipse cx="152" cy="120" rx="13" ry="16"/><circle class="glint" cx="157" cy="113" r="4.5"/><circle class="glint" cx="148" cy="127" r="2"/></g>
+            <g class="eye eye-l"><ellipse cx="94" cy="140" rx="15" ry="20"/><circle class="glint" cx="99.5" cy="131" r="5.5"/><circle class="glint" cx="89" cy="149" r="2.4"/></g>
+            <g class="eye eye-r"><ellipse cx="146" cy="140" rx="15" ry="20"/><circle class="glint" cx="151.5" cy="131" r="5.5"/><circle class="glint" cx="141" cy="149" r="2.4"/></g>
           </g>
 
-          <path class="nose" d="M113 141h14q2 0 1 2l-6 6q-1 1-2 0l-6-6q-1-2-1-2z"/>
-          <g class="mouth-open"><ellipse cx="120" cy="160" rx="10" ry="9"/><ellipse class="tongue" cx="120" cy="165" rx="6" ry="4"/></g>
-          <path class="mouth" d="M106 152q7 8 14 0q7 8 14 0"/>
-
-          <g class="whiskers">
-            <path d="M38 138l30 6M36 154l32-2M42 170l28-10"/>
-            <path d="M202 138l-30 6M204 154l-32-2M198 170l-28-10"/>
-          </g>
+          <g class="mouth-open"><ellipse cx="120" cy="174" rx="10" ry="9"/><ellipse class="tongue" cx="120" cy="179" rx="6" ry="4"/></g>
+          <path class="mouth" d="M108 167q6 7 12 0q6 7 12 0"/>
         </g>
       </svg>
 
@@ -141,6 +124,7 @@
         <section class="view active" data-view="chat">
           <div id="transcript" class="scroll chat" aria-live="polite">
             <div class="empty-hero">
+              <img class="hero-logo" src="logo.svg" alt="" width="64" height="64">
               <div class="hello">How can I help you today?</div>
               <div class="chips">
                 <span class="chip">“What's on my screen?”</span>
