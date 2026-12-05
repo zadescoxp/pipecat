@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 import time
 from collections.abc import Awaitable
@@ -43,21 +44,23 @@ from pipecat.services.llm_service import LLMService
 from agentcall.agents.toolcalls import ToolCall, parse_tool_calls
 from agentcall.mlx_worker import run_mlx, run_mlx_sync
 from agentcall.talker.extras import IMAGE_MARK, TurnExtrasProvider
-from agentcall.talker.tools import is_cancel_request
 
 # Markdown markers and emoji/pictographs: nothing the TTS should try to pronounce.
 _MARKDOWN = re.compile(r"[*#`_]+|[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]+")
 _SENTINEL = object()
 _TOOL_TAG = "<tool_call>"
 CONTEXT_MESSAGES = 6  # recent messages handed to the thinker as context
+PRIME_DELAY_AFTER_SWITCH = 3.0  # seconds; let the "Switched to ..." reply be spoken first
 
 
 class TalkerToolHandler(Protocol):
-    """What the talker's tools do (implemented by the pipeline with a TaskManager)."""
+    """What the talker's tools do (implemented by agents.bridge.CallController)."""
 
-    def has_running(self) -> bool: ...
+    async def intercept(self, user_text: str) -> str | None: ...
     async def delegate(self, instruction: str, context: str, user_text: str = "") -> None: ...
     async def cancel(self) -> bool: ...
+    def is_quick_tool(self, name: str) -> bool: ...
+    async def quick_tool(self, name: str, args: dict[str, Any]) -> None: ...
 
 
 def speakable_end(raw: str) -> tuple[int, bool]:
@@ -338,6 +341,8 @@ class MLXTalkerService(LLMService):
         super().__init__(**kwargs)
         self._tools = tool_handler
         self._pending: set[asyncio.Task] = set()
+        self._prime_task: asyncio.Future | None = None
+        self._prime_started = False
         self._providers = providers or []
         self._live_image_content: str | None = None  # user message whose image is cached
         self._talker = model
@@ -353,14 +358,47 @@ class MLXTalkerService(LLMService):
 
     async def start(self, frame: StartFrame):
         await super().start(frame)
-        if self._use_cache:
-            # Queued on the MLX thread, so a first turn that comes early simply waits.
-            self._spawn(self._prime())
+        self._schedule_prime(0.0)
 
-    async def _prime(self) -> None:
+    async def set_system_prompt(self, prompt: str) -> None:
+        """Change the system prompt mid-call (e.g. a profile switch) and re-prime.
+
+        The prime waits a moment so the short spoken reply to the switch isn't queued
+        behind it on the MLX thread.
+        """
+        if prompt == self._system_prompt:
+            return
+        self._system_prompt = prompt
+        await run_mlx(self._prompter.reset)
+        self._schedule_prime(PRIME_DELAY_AFTER_SWITCH)
+
+    def _schedule_prime(self, delay: float) -> None:
+        if not self._use_cache:
+            return
+        if self._prime_task is not None and not self._prime_task.done():
+            self._prime_task.cancel()
+        self._prime_started = False
+        self._prime_task = asyncio.ensure_future(self._prime(delay))
+
+    async def _prime(self, delay: float) -> None:
+        if delay > 0:
+            await asyncio.sleep(delay)
+        self._prime_started = True
         t = time.perf_counter()
-        ok = await run_mlx(self._prompter.prime, self._system_prompt)
+        ok = await asyncio.shield(run_mlx(self._prompter.prime, self._system_prompt))
         logger.debug(f"Talker prompt primed={ok} in {1000 * (time.perf_counter() - t):.0f} ms")
+
+    async def _settle_prime(self) -> None:
+        """A turn must not race the prime (both replace the prompt cache): skip a prime
+        that hasn't started yet, or wait for one that has."""
+        task = self._prime_task
+        if task is None or task.done():
+            return
+        if not self._prime_started:
+            task.cancel()
+            return
+        with contextlib.suppress(Exception):
+            await task
 
     def _build_messages(self, context: LLMContext) -> list[dict[str, Any]]:
         msgs = build_messages(context.get_messages(), self._system_prompt, self._history_messages)
@@ -456,6 +494,8 @@ class MLXTalkerService(LLMService):
                 )
             elif c.name == "cancel_task":
                 self._spawn(self._tools.cancel())
+            elif self._tools.is_quick_tool(c.name):
+                self._spawn(self._tools.quick_tool(c.name, c.arguments))
             else:
                 logger.warning(f"Talker called unknown tool {c.name}")
 
@@ -467,14 +507,13 @@ class MLXTalkerService(LLMService):
         return ""
 
     async def _generate(self, context: LLMContext) -> None:
-        if (
-            self._tools is not None
-            and self._tools.has_running()
-            and is_cancel_request(self._last_user_text(context))
-        ):
-            ok = await self._tools.cancel()
-            await self._say_fixed("Okay, I stopped that task." if ok else "Nothing is running.")
-            return
+        await self._settle_prime()
+        if self._tools is not None:
+            # Yes/no for a pending write action, "cancel that", "switch to X mode".
+            fixed = await self._tools.intercept(self._last_user_text(context))
+            if fixed:
+                await self._say_fixed(fixed)
+                return
         image, used_providers = self._collect_extras(context)
         prev_live = self._live_image_content
         if image is not None:
@@ -497,7 +536,7 @@ class MLXTalkerService(LLMService):
         in_tool = False
         spoke = False
         ended = False
-        from_task = self._last_user_text(context).lstrip().startswith("[task")
+        from_task = self._last_user_text(context).lstrip().startswith(("[task", "[tool result]"))
         snap = self._prompter.snapshot() if self._use_cache else None
 
         await self.push_frame(LLMFullResponseStartFrame())
