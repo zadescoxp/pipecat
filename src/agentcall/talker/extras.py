@@ -109,3 +109,15 @@ class ProfileHintProvider:
 
     def undo(self) -> None:  # a suggestion is made once; nothing to undo
         return None
+
+
+_PROMISE = re.compile(
+    r"\b(?:i'll|i will|i can|let me|i'm going to|going to)\s+(?:go ahead and\s+)?"
+    r"(?:write|fix|run|create|draft|code|build|research|look into|search the web)\b",
+    re.IGNORECASE,
+)
+
+
+def promises_work(reply: str) -> bool:
+    """The reply says it will do some work ("I'll write that", "let me check")."""
+    return bool(_PROMISE.search(reply.replace("\u2019", "'")))
