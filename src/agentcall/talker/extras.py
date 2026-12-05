@@ -33,11 +33,14 @@ class CameraProvider:
 
     name = "camera"
 
-    def __init__(self, buffer: Any, source: str = "camera"):
+    def __init__(self, buffer: Any, source: str = "camera", enabled: bool = True):
         self._buffer = buffer
         self._source = source
+        self.enabled = enabled
 
     def take(self) -> TurnExtras | None:
+        if not self.enabled:
+            return None
         img = self._buffer.take_if_changed(self._source)
         return TurnExtras(image=img) if img is not None else None
 
@@ -46,3 +49,29 @@ class CameraProvider:
 
     def active(self) -> bool:
         return self._buffer.active(self._source)
+
+
+class ProfileHintProvider:
+    """Suggests a profile once when the screen shows an app that fits it."""
+
+    name = "profile_hint"
+
+    def __init__(self, profiles: Any, screen: Any):
+        self._profiles = profiles
+        self._screen = screen
+
+    def take(self) -> TurnExtras | None:
+        snap = self._screen.latest
+        if snap is None:
+            return None
+        p = self._profiles.suggest(snap.app, snap.title)
+        if p is None:
+            return None
+        what = f" ({p.description})" if p.description else ""
+        return TurnExtras(
+            text=f"[hint] The screen shows {snap.app}; the {p.name} mode{what} may fit. "
+            "If it's relevant, offer to switch to it in a few words."
+        )
+
+    def undo(self) -> None:  # a suggestion is made once; nothing to undo
+        return None
