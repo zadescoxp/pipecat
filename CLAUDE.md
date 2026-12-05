@@ -323,6 +323,15 @@ uv run ruff check . && uv run ruff format .
 - Power: on battery, camera/screen sampling slows 2x; at serious/critical thermal state 4x (`NSProcessInfo.thermalState`). The voice loop is never throttled.
 - With thinking off, the talker bans `<think>`/`</think>` tokens: a stray `</think>` made the chat template re-render history differently and the next turn missed the prompt cache (2.0 s instead of 0.65 s).
 
+## Implementation notes (UI redesign + feedback fixes)
+
+- The call UI is branded **Pipecat** (page title exactly `Pipecat · Call`, which `screen.ignore_titles` matches so the reader keeps the user's last real window). An original SVG cat mascot reacts to RTVI events: sleepy offline, ears up while listening, thought bubbles while thinking, mouth driven by an `AnalyserNode` on the bot audio while speaking. One `requestAnimationFrame` loop at ~30 fps runs only during a call with the tab visible; all CSS animation is transform/opacity only.
+- The UI keeps one user bubble per turn: speech segments split by pauses are appended until the bot answers.
+- Camera turns: mlx-vlm only reuses the prompt cache when the suffix is text, so a turn with an image is a full prefill. Such turns use a compact prompt (`VISION_SYSTEM_PROMPT`, no tool schemas, last 6 messages, spoken words only, no screen text): ~250 tokens, ~500 ms TTFT instead of ~1.9 s. A frame is attached only when the words are about the camera (`wants_vision`), and then even if the scene is unchanged (`take_latest`); older frames stay as `[camera frame]` notes. When the bot stops speaking after a camera turn, `IncrementalPrompt.catch_up` prefills that turn into the text cache in the background, so the next text turn is incremental again (~100 ms instead of ~900 ms).
+- Backend choice by voice uses only the words after `[user says]` (`spoken_part`), never the screen text.
+- A thinker whose error looks like a broken backend (not signed in, missing API key, not installed) is marked unavailable for the session; the task reruns on the local model, the talker says so, and the UI greys it out.
+- `/api/status` includes `seeing` (screen app/title, camera on), shown on the stage.
+
 ## Known risks / gotchas
 
 - **Thermals:** the Air has no fan and slows down under long sustained load. Keep the talker small, unload the thinker when idle, and test 20+ minute calls.
