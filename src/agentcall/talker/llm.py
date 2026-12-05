@@ -11,6 +11,9 @@
   one image lives in the KV cache at a time; older image turns are rendered as a text
   note ("[camera frame] ..."), so a re-render never pairs old image slots with new
   pixels. An image turn is a full prefill; the text turns after it hit the cache again.
+- Tools: the talker may call delegate_task / cancel_task. Text after "<tool_call>" is
+  held back from TTS; calls are parsed when the reply ends and handed to a
+  TalkerToolHandler. "cancel that" is also matched deterministically on the transcript.
 """
 
 from __future__ import annotations
@@ -18,7 +21,8 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from typing import Any
+from collections.abc import Awaitable
+from typing import Any, Protocol
 
 from loguru import logger
 from mlx_vlm import load as load_vlm
@@ -29,45 +33,90 @@ from pipecat.frames.frames import (
     LLMContextFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
+    LLMTextFrame,
+    StartFrame,
 )
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.llm_service import LLMService
 
+from agentcall.agents.toolcalls import ToolCall, parse_tool_calls
 from agentcall.mlx_worker import run_mlx, run_mlx_sync
 from agentcall.talker.extras import IMAGE_MARK, TurnExtrasProvider
+from agentcall.talker.tools import is_cancel_request
 
 # Markdown markers and emoji/pictographs: nothing the TTS should try to pronounce.
 _MARKDOWN = re.compile(r"[*#`_]+|[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]+")
 _SENTINEL = object()
+_TOOL_TAG = "<tool_call>"
+CONTEXT_MESSAGES = 6  # recent messages handed to the thinker as context
+
+
+class TalkerToolHandler(Protocol):
+    """What the talker's tools do (implemented by the pipeline with a TaskManager)."""
+
+    def has_running(self) -> bool: ...
+    async def delegate(self, instruction: str, context: str) -> None: ...
+    async def cancel(self) -> bool: ...
+
+
+def speakable_end(raw: str) -> tuple[int, bool]:
+    """How much of the raw reply can go to TTS: (end index, tool call started?).
+
+    Everything from "<tool_call>" on is held back, and so is a trailing "<..." that may
+    still become that tag.
+    """
+    i = raw.find(_TOOL_TAG)
+    if i >= 0:
+        return i, True
+    j = raw.rfind("<")
+    if j >= 0 and _TOOL_TAG.startswith(raw[j:]):
+        return j, False
+    return len(raw), False
 
 
 class TalkerModel:
     """MLX VLM weights + processor, loaded once."""
 
-    def __init__(self, repo: str, *, enable_thinking: bool = False):
+    def __init__(
+        self, repo: str, *, enable_thinking: bool = False, tools: list[dict] | None = None
+    ):
         t = time.perf_counter()
         self.repo = repo
         self.model, self.processor = run_mlx_sync(load_vlm, repo)
         self.enable_thinking = enable_thinking
+        self.tools = tools  # rendered into every prompt (stable, so it stays cached)
         logger.info(f"Talker {repo} loaded in {time.perf_counter() - t:.1f}s")
 
     def format_prompt(self, messages: list[dict[str, str]]) -> str:
         tok = getattr(self.processor, "tokenizer", self.processor)
         template_owner = self.processor if hasattr(self.processor, "apply_chat_template") else tok
+        kw: dict[str, Any] = {"tools": self.tools} if self.tools else {}
         return template_owner.apply_chat_template(
             messages,
             tokenize=False,
             add_generation_prompt=True,
             enable_thinking=self.enable_thinking,
+            **kw,
         )
+
+    def encode(self, text: str) -> list[int]:
+        tok = getattr(self.processor, "tokenizer", self.processor)
+        return tok.encode(text, add_special_tokens=False)
 
     def decode(self, ids: list[int]) -> str:
         tok = getattr(self.processor, "tokenizer", self.processor)
         return tok.decode(ids, skip_special_tokens=False)
 
     def stream(
-        self, prompt: str, *, max_tokens: int, temperature: float, cache: Any, image: Any = None
+        self,
+        prompt: str,
+        *,
+        max_tokens: int,
+        temperature: float,
+        cache: Any,
+        image: Any = None,
+        **kw: Any,
     ):
         return stream_generate(
             self.model,
@@ -77,6 +126,7 @@ class TalkerModel:
             max_tokens=max_tokens,
             temperature=temperature,
             prompt_cache_state=cache,
+            **kw,
         )
 
     def warm(self, system_prompt: str, image_size: tuple[int, int] | None = (448, 336)) -> None:
@@ -156,6 +206,49 @@ class IncrementalPrompt:
         self.cache = PromptCacheState()
         self._last_msgs = None
         self._last_reply = None
+
+    def prime(self, system_prompt: str) -> bool:
+        """Prefill the system prompt (+ tool schemas) before the first turn (MLX thread).
+
+        The system block is prefilled and the one generated token is forced to be the
+        token that starts the next turn ("<|im_start|>" for Qwen), so the cache ends
+        exactly where the first user turn begins and that turn only prefills its own
+        tokens. If that doesn't line up, the cache is dropped and the first turn is a
+        normal full prefill.
+        """
+        probe = "\u2063PROBE\u2063"
+        full = self._talker.format_prompt(
+            [{"role": "system", "content": system_prompt}, {"role": "user", "content": probe}]
+        )
+        cut = full.rfind(probe)
+        head = full[:cut]
+        j = max(head.rfind("<|im_start|>"), head.rfind("<start_of_turn>"))
+        prefix = head[:j] if j > 0 else ""
+        if not prefix:
+            return False
+        expected = self._talker.encode(head)
+        n_prefix = len(self._talker.encode(prefix))
+        if n_prefix >= len(expected):
+            return False
+        forced = expected[n_prefix]
+
+        def force(_tokens: Any, logits: Any) -> Any:
+            import mlx.core as mx
+
+            mask = mx.full(logits.shape, -mx.inf, dtype=logits.dtype)
+            mask[..., forced] = 0
+            return logits + mask
+
+        self.reset()
+        for _ in self._talker.stream(
+            prefix, max_tokens=1, temperature=0.0, cache=self.cache, logits_processors=[force]
+        ):
+            pass
+        ids = self.cache.token_ids or []
+        if ids != expected[: len(ids)]:
+            self.reset()
+            return False
+        return True
 
     def commit(self, messages: list[dict[str, str]], reply: str) -> None:
         """Record a finished turn: the messages that were prompted and the raw reply."""
@@ -239,9 +332,12 @@ class MLXTalkerService(LLMService):
         history_turns: int = 12,
         prompt_cache: bool = True,
         providers: list[TurnExtrasProvider] | None = None,
+        tool_handler: TalkerToolHandler | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
+        self._tools = tool_handler
+        self._pending: set[asyncio.Task] = set()
         self._providers = providers or []
         self._live_image_content: str | None = None  # user message whose image is cached
         self._talker = model
@@ -254,6 +350,17 @@ class MLXTalkerService(LLMService):
 
     def can_generate_metrics(self) -> bool:
         return True
+
+    async def start(self, frame: StartFrame):
+        await super().start(frame)
+        if self._use_cache:
+            # Queued on the MLX thread, so a first turn that comes early simply waits.
+            self._spawn(self._prime())
+
+    async def _prime(self) -> None:
+        t = time.perf_counter()
+        ok = await run_mlx(self._prompter.prime, self._system_prompt)
+        logger.debug(f"Talker prompt primed={ok} in {1000 * (time.perf_counter() - t):.0f} ms")
 
     def _build_messages(self, context: LLMContext) -> list[dict[str, Any]]:
         msgs = build_messages(context.get_messages(), self._system_prompt, self._history_messages)
@@ -308,7 +415,60 @@ class MLXTalkerService(LLMService):
         else:
             await self.push_frame(frame, direction)
 
+    async def _say_fixed(self, text: str) -> None:
+        """A reply that doesn't need the model (still recorded in the context)."""
+        await self.push_frame(LLMFullResponseStartFrame())
+        await self.push_frame(LLMTextFrame(text))
+        await self.push_frame(LLMFullResponseEndFrame())
+
+    def _spawn(self, coro: Awaitable[Any]) -> None:
+        t = asyncio.ensure_future(coro)
+        self._pending.add(t)
+        t.add_done_callback(self._pending.discard)
+
+    def _last_user_text(self, context: LLMContext) -> str:
+        for m in reversed(context.get_messages()):
+            if isinstance(m, dict) and m.get("role") == "user":
+                return _text_of(m.get("content"))
+        return ""
+
+    def _task_context(self, messages: list[dict[str, Any]]) -> str:
+        lines = []
+        for m in messages[1:][-CONTEXT_MESSAGES:]:
+            lines.append(f"{m['role']}: {_text_of(m['content']).replace(IMAGE_MARK, '')}")
+        return "\n".join(lines)
+
+    async def _handle_tool_calls(
+        self, calls: list[ToolCall], messages: list[dict[str, Any]]
+    ) -> None:
+        assert self._tools is not None
+        for c in calls:
+            if c.name == "delegate_task":
+                instruction = str(c.arguments.get("instruction") or "").strip()
+                if not instruction:
+                    instruction = self._last_user_text_from(messages)
+                self._spawn(self._tools.delegate(instruction, self._task_context(messages)))
+            elif c.name == "cancel_task":
+                self._spawn(self._tools.cancel())
+            else:
+                logger.warning(f"Talker called unknown tool {c.name}")
+
+    @staticmethod
+    def _last_user_text_from(messages: list[dict[str, Any]]) -> str:
+        for m in reversed(messages):
+            if m["role"] == "user":
+                return _text_of(m["content"]).replace(IMAGE_MARK, "")
+        return ""
+
     async def _generate(self, context: LLMContext) -> None:
+        if (
+            self._tools is not None
+            and self._tools.has_running()
+            and is_cancel_request(self._last_user_text(context))
+        ):
+            ok = await self._tools.cancel()
+            await self._say_fixed("Okay, I stopped that task." if ok else "Nothing is running.")
+            return
         image, used_providers = self._collect_extras(context)
         prev_live = self._live_image_content
         if image is not None:
@@ -327,6 +487,11 @@ class MLXTalkerService(LLMService):
         else:  # image turns are a full render: one image, older ones as text notes
             prompt, incremental = self._talker.format_prompt(messages), False
         raw_reply: list[str] = []
+        pushed = 0  # chars of the raw reply already sent to TTS
+        in_tool = False
+        spoke = False
+        ended = False
+        from_task = self._last_user_text(context).lstrip().startswith("[task")
         snap = self._prompter.snapshot() if self._use_cache else None
 
         await self.push_frame(LLMFullResponseStartFrame())
@@ -362,14 +527,41 @@ class MLXTalkerService(LLMService):
                     )
                 n_tokens += 1
                 raw_reply.append(res.text or "")
-                text = _MARKDOWN.sub("", res.text or "")
-                if text:
-                    await self._push_llm_text(text)
+                if in_tool:
+                    continue
+                raw = "".join(raw_reply)
+                end, in_tool = speakable_end(raw)
+                if end > pushed:
+                    text = _MARKDOWN.sub("", raw[pushed:end])
+                    pushed = end
+                    if text.strip():
+                        spoke = True
+                    if text:
+                        await self._push_llm_text(text)
+                if in_tool:
+                    if not spoke and not from_task:
+                        await self._push_llm_text("On it.")  # never delegate silently
+                        spoke = True
+                    # Nothing after the tool call is spoken: end the spoken reply now so
+                    # TTS flushes the acknowledgement instead of waiting for the call.
+                    await self.push_frame(LLMFullResponseEndFrame())
+                    ended = True
             finished = True
+            raw = "".join(raw_reply).strip()
             if self._use_cache:
-                self._prompter.commit(messages, "".join(raw_reply).strip())
+                self._prompter.commit(messages, raw)
+            calls = parse_tool_calls(raw) if in_tool and self._tools is not None else []
+            if calls and from_task:
+                # A task result must be summarized, never turned into another task.
+                logger.info(f"Talker tool calls ignored on a task update: {calls}")
+                if not spoke:
+                    await self._push_llm_text("The background task has finished.")
+            elif calls:
+                logger.info(f"Talker tool calls: {[(c.name, c.arguments) for c in calls]}")
+                await self._handle_tool_calls(calls, messages)
             logger.debug(
-                f"Talker done: {n_tokens} tok in {1000 * (time.perf_counter() - t0):.0f} ms"
+                f"Talker done: {n_tokens} tok in {1000 * (time.perf_counter() - t0):.0f} ms: "
+                f"{raw[:300]!r}"
             )
         except asyncio.CancelledError:
             cancelled = True
@@ -392,5 +584,5 @@ class MLXTalkerService(LLMService):
                     p.undo()
             await self.stop_ttfb_metrics()
             await self.stop_processing_metrics()
-            if not cancelled:
+            if not cancelled and not ended:
                 await self.push_frame(LLMFullResponseEndFrame())
