@@ -44,7 +44,7 @@ from agentcall.mlx_worker import run_mlx_sync
 from agentcall.profiles.loader import Profile, ProfileManager
 from agentcall.talker.extras import CameraProvider, ProfileHintProvider
 from agentcall.talker.llm import MLXTalkerService, TalkerModel
-from agentcall.talker.prompts import TALKER_SYSTEM_PROMPT
+from agentcall.talker.prompts import TALKER_SYSTEM_PROMPT, VISION_SYSTEM_PROMPT
 from agentcall.talker.tools import DELEGATION_PROMPT, TALKER_TOOLS
 from agentcall.tools.mcp_manager import MCPClientManager
 from agentcall.vision.frame_buffer import FrameBuffer, FrameBufferProcessor
@@ -182,6 +182,7 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
     llm = MLXTalkerService(
         model=models.talker,
         system_prompt=talker_prompt(),
+        vision_prompt=VISION_SYSTEM_PROMPT,
         tool_handler=controller,
         max_tokens=talker_cfg["max_tokens"],
         temperature=talker_cfg["temperature"],
@@ -246,13 +247,22 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
         "screen_interval_secs": scr["interval_secs"],
         **cfg.get("power", {}),
     }
+
+    def _seeing() -> dict:
+        """What the talker can see right now, for the UI."""
+        snap = screen.latest() if screen is not None and screen.enabled else None
+        return {
+            "screen": {"app": snap.app, "title": snap.title[:80]} if snap else None,
+            "camera": bool(camera is not None and camera.enabled),
+        }
+
     monitor = CallMonitor(
         guard=guard,
         power_cfg=power_cfg,
         apply_rates=apply_rates,
         send=hooks.to_ui,
         task_running=controller.has_running,
-        extra=controller.status,
+        extra=lambda: {**controller.status(), "seeing": _seeing()},
         interval=cfg.get("power", {}).get("check_interval_secs", 5.0),
     )
 
