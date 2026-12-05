@@ -57,13 +57,20 @@ speed = 1.0
 warn_free_gb = 1.5
 wire_models = true              # pin realtime model weights in RAM (no compression/paging)
 
-# ---- Phase 4+ (not used yet) ----
-[thinkers.local]
+# ---- Thinker (background agent) ----
+[thinker]
+enabled = true
+default = "local"               # a key of [thinkers.*]
+workspace = "."                 # folder the thinker may read (relative to the repo root)
+progress_interval_secs = 10.0   # at most one spoken progress update this often
+answer_format = "freeform"      # freeform | task_report | analysis
+
+[thinkers.local]                # Ollama, free, runs on this Mac
 base_url = "http://localhost:11434/v1"
 model = "qwen2.5-coder:7b"
 keep_alive = "5m"
 
-[thinkers.openrouter]
+[thinkers.openrouter]           # optional: only used when the env var is set
 base_url = "https://openrouter.ai/api/v1"
 model = ""
 api_key_env = "OPENROUTER_API_KEY"
