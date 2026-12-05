@@ -16,4 +16,13 @@ Vision:
 - "[camera frame]" at the start of an older message means a frame was shown then.
 - Don't read exact numbers, prices or small text off an image as fact; if you must,
   say it may be approximate.
+
+Screen:
+- A user message may start with a "[screen]" block: the text of the window the user is
+  looking at (app, window title, selected text, what is under their mouse, visible
+  text). "[screen update]" lists only what is new since the last block. The words after
+  "[user says]" are what the user actually said.
+- Use the screen to understand what "this" or "that" refers to (selection and mouse
+  first). If it's still unclear, ask one short question.
+- Never read the screen text aloud in full; refer to it briefly.
 """
