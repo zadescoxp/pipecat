@@ -126,3 +126,29 @@ async def test_manager_cancel():
     assert not m.running()
     assert not any(k == "inject" for k, _ in log)  # a cancelled task says nothing more
     await m.stop()
+
+
+class BrokenAdapter(QueueAdapter):
+    name = "claude_code"
+
+    async def _run(self, task_id: str, task: AgentTask) -> None:
+        self._emit(task_id, "error", "Invalid API key · Please run /login")
+
+
+async def test_manager_falls_back_when_backend_is_broken():
+    log: list = []
+    local = FakeAdapter()
+    local.name = "local"
+    m = TaskManager({"local": local, "claude_code": BrokenAdapter()}, "claude_code")
+    m.hooks = _hooks(log)
+    await m.delegate(AgentTask(instruction="fix it", context=""))
+    for _ in range(100):
+        if any(k == "inject" for k, _ in log):
+            break
+        await asyncio.sleep(0.01)
+    said = [t for k, t in log if k == "say"]
+    assert said and "Claude Code isn't available" in said[0]
+    injected = [t for k, t in log if k == "inject"]
+    assert injected and injected[0].startswith("[task result] done: fix it")
+    assert "claude_code" in m.unavailable and m.default == "local"
+    await m.stop()
