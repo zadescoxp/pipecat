@@ -299,6 +299,12 @@ uv run ruff check . && uv run ruff format .
 - Names come from speech recognition and get mangled ("mlxworker.py"): the thinker is told so, and `read_file` on a missing path suggests similar file names. With that, qwen2.5-coder:7b finds the right file and answers in ~5–9 s.
 - Thinker events go to the client as RTVI server messages (`type: "task"`) and to `logs/tasks.jsonl`.
 
+## Implementation notes (Phase 5: more thinkers)
+
+- `claude_code.py`: one persistent `claude -p --input-format stream-json --output-format stream-json --verbose` process; each task is one user message and ends at the `result` line, so tasks run one at a time and the session keeps context. Cancel sends an `interrupt` control request and kills the process if the turn doesn't end within 3 s. Defaults to `--permission-mode dontAsk` with read-only tools.
+- `codex.py` / `gemini_cli.py`: no persistent stdin session in their headless modes, so one process per task (Codex resumes its thread for follow-ups). Read-only sandbox / approval mode by default. Both are tested against fake CLIs only (not installed here).
+- Backends whose CLI or API key is missing are skipped at startup with a log line. The user picks one by voice ("ask Claude Code to …"): `pick_backend` matches the user's words, not the talker's tool arguments.
+
 ## Known risks / gotchas
 
 - **Thermals:** the Air has no fan and slows down under long sustained load. Keep the talker small, unload the thinker when idle, and test 20+ minute calls.
