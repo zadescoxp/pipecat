@@ -143,6 +143,7 @@ function stopTimer() {
 const nice = (s) => s.replace(/[_-]/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 const THINKERS = { local: "Local model (Ollama)", openrouter: "OpenRouter", claude_code: "Claude Code", codex: "Codex", gemini_cli: "Gemini CLI" };
 const thinkerName = (n) => THINKERS[n] || nice(n);
+const THINKER_KEY = "pipecat.thinker";
 const shortThinker = (n) => ({ local: "Local model" })[n] || thinkerName(n);
 
 async function loadConfig() {
@@ -159,7 +160,8 @@ async function loadConfig() {
   const th = $("thinker");
   th.innerHTML = "";
   for (const name of Object.keys(cfg.thinkers || {})) th.add(new Option(thinkerName(name), name));
-  th.value = (cfg.thinker && cfg.thinker.default) || "local";
+  const saved = localStorage.getItem(THINKER_KEY);
+  th.value = saved && cfg.thinkers && saved in cfg.thinkers ? saved : (cfg.thinker && cfg.thinker.default) || "local";
 }
 
 function showProfile() {
@@ -188,7 +190,11 @@ function applyStatus(s) {
       o.textContent = thinkerName(o.value) + (o.disabled ? " · unavailable" : "");
     }
   }
-  if (s.thinker && $("thinker").value !== s.thinker) $("thinker").value = s.thinker;
+  if (s.thinker && $("thinker").value !== s.thinker) {
+    const mine = localStorage.getItem(THINKER_KEY);
+    if (mine && mine !== s.thinker && s.thinkers?.includes(mine)) clientMessage("set-thinker", { name: mine });
+    else $("thinker").value = s.thinker; // e.g. the chosen agent stopped working
+  }
   const seen = s.seeing && s.seeing.screen;
   $("seeing").hidden = !(pc && seen && seen.app && $("screen-btn").classList.contains("on"));
   if (seen && seen.app) $("seeing-text").textContent = seen.title ? `${seen.app} · ${seen.title}` : seen.app;
@@ -232,13 +238,15 @@ function userText(text, final) {
   if (!userTurn) {
     const el = document.createElement("div");
     el.className = "msg user";
-    userTurn = { el: insert(el), text: "" };
+    userTurn = { el: insert(el), text: "", rec: record("user") };
     botMsg = null;
   }
   const t = userTurn;
   if (final) {
     t.text = t.text ? `${t.text} ${text}` : text;
     t.el.textContent = t.text;
+    t.rec.content = t.text;
+    saveSoon();
   } else {
     t.el.textContent = t.text ? `${t.text} ` : "";
     const live = document.createElement("span");
@@ -255,23 +263,34 @@ function botText(text) {
   hideThinking();
   userTurn = null; // the bot answered: the next words start a new user bubble
   if (!botMsg) {
-    const el = document.createElement("div");
-    el.className = "msg bot";
-    el.innerHTML = `<div class="body"></div><div class="tools"><button class="tool copy" title="Copy">${icon("copy")}Copy</button></div>`;
-    botMsg = { el: insert(el), body: el.querySelector(".body"), text: "" };
-    const m = botMsg;
-    el.querySelector(".copy").onclick = async (e) => {
-      await navigator.clipboard?.writeText(m.text).catch(() => {});
-      e.currentTarget.innerHTML = `${icon("check")}Copied`;
-      setTimeout(() => { e.target.closest(".copy").innerHTML = `${icon("copy")}Copy`; }, 1400);
-    };
+    botMsg = botElement();
+    botMsg.rec = record("assistant");
+    insert(botMsg.el);
   }
   const sep = botMsg.text && !/^[\s.,!?;:]/.test(text) ? " " : "";
   botMsg.text += sep + text.trim();
+  botMsg.rec.content = botMsg.text;
+  saveSoon();
+  if (document.body.dataset.view === "voice") $("vs-dot").hidden = false;
   if (sep) botMsg.body.appendChild(document.createTextNode(" "));
   appendWords(botMsg.body, text.trim());
   captionBot(text);
   scrollChat();
+}
+
+function botElement(text = "") {
+  const el = document.createElement("div");
+  el.className = "msg bot";
+  el.innerHTML = `<div class="body"></div><div class="tools"><button class="tool copy" title="Copy">${icon("copy")}Copy</button></div>`;
+  const m = { el, body: el.querySelector(".body"), text };
+  m.body.textContent = text;
+  const btn = el.querySelector(".copy");
+  btn.onclick = async () => {
+    await navigator.clipboard?.writeText(m.text).catch(() => {});
+    btn.innerHTML = `${icon("check")}Copied`;
+    setTimeout(() => { btn.innerHTML = `${icon("copy")}Copy`; }, 1400);
+  };
+  return m;
 }
 
 function showThinking() {
@@ -292,15 +311,135 @@ function hideThinking() {
   thinkingEl = null;
 }
 
-function newChat() {
+function clearThread() {
   hideThinking();
   $("thread").innerHTML = "";
   $("hero").classList.remove("gone");
   userTurn = botMsg = null;
   tasks.clear();
+}
+
+function newChat() {
+  saveNow();
+  current = freshChat();
+  clearThread();
   clientMessage("new-chat", {});
   if (pc) setCaption("Fresh start. What's next?", "idle");
+  renderHistory();
+  openPanel("history", false);
   toast("New chat", "new");
+}
+
+// ================================================================ chat history (this browser only)
+const CHATS_KEY = "pipecat.chats.v1";
+let chats = [];
+try { chats = JSON.parse(localStorage.getItem(CHATS_KEY) || "[]"); } catch { chats = []; }
+const freshChat = () => ({ id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`, ts: Date.now(), msgs: [] });
+let current = freshChat();
+let saveTimer = 0;
+
+function record(role) {
+  const rec = { role, content: "" };
+  current.msgs.push(rec);
+  current.ts = Date.now();
+  return rec;
+}
+
+function saveSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 500); }
+
+function saveNow() {
+  clearTimeout(saveTimer);
+  const msgs = current.msgs.filter((m) => m.content);
+  if (!msgs.length) return;
+  const first = msgs.find((m) => m.role === "user") || msgs[0];
+  const entry = { id: current.id, ts: current.ts, title: first.content.slice(0, 70), msgs: msgs.map((m) => ({ role: m.role, content: m.content })) };
+  chats = [entry, ...chats.filter((c) => c.id !== current.id)].slice(0, 60);
+  try { localStorage.setItem(CHATS_KEY, JSON.stringify(chats)); } catch {}
+  renderHistory();
+}
+
+function when(ts) {
+  const d = new Date(ts);
+  const days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(ts).setHours(0, 0, 0, 0)) / 864e5);
+  if (days === 0) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+function group(ts) {
+  const days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(ts).setHours(0, 0, 0, 0)) / 864e5);
+  return days === 0 ? "Today" : days === 1 ? "Yesterday" : days < 7 ? "Previous 7 days" : "Older";
+}
+
+function renderHistory() {
+  const list = $("history-list");
+  list.innerHTML = "";
+  if (!chats.length) {
+    list.innerHTML = `<p class="h-empty">Your conversations show up here. They're saved in this browser only.</p>`;
+    return;
+  }
+  let last = "";
+  for (const c of chats) {
+    const g = group(c.ts);
+    if (g !== last) {
+      const h = document.createElement("div");
+      h.className = "h-group";
+      h.textContent = g;
+      list.appendChild(h);
+      last = g;
+    }
+    const item = document.createElement("div");
+    item.className = `h-item${c.id === current.id ? " active" : ""}`;
+    item.setAttribute("role", "button");
+    item.tabIndex = 0;
+    item.innerHTML = `<span class="h-text"><span class="h-title"></span><span class="h-meta"></span></span>
+      <button class="h-del" title="Delete chat" aria-label="Delete chat">${icon("trash")}</button>`;
+    item.querySelector(".h-title").textContent = c.title;
+    item.querySelector(".h-meta").textContent = `${when(c.ts)} · ${c.msgs.length} messages`;
+    item.onclick = () => openChat(c.id);
+    item.onkeydown = (e) => { if (e.key === "Enter") openChat(c.id); };
+    item.querySelector(".h-del").onclick = (e) => { e.stopPropagation(); deleteChat(c.id); };
+    list.appendChild(item);
+  }
+}
+
+function openChat(id) {
+  if (id === current.id) { openPanel("history", false); return; }
+  saveNow();
+  const c = chats.find((x) => x.id === id);
+  if (!c) return;
+  current = { id: c.id, ts: c.ts, msgs: c.msgs.map((m) => ({ ...m })) };
+  clearThread();
+  for (const m of current.msgs) {
+    if (m.role === "user") {
+      const el = document.createElement("div");
+      el.className = "msg user";
+      el.textContent = m.content;
+      insert(el);
+    } else {
+      insert(botElement(m.content).el);
+    }
+  }
+  note(`Continued from ${when(c.ts)}`);
+  loadIntoCall();
+  renderHistory();
+  openPanel("history", false);
+  setView("chat");
+}
+
+function deleteChat(id) {
+  chats = chats.filter((c) => c.id !== id);
+  try { localStorage.setItem(CHATS_KEY, JSON.stringify(chats)); } catch {}
+  if (id === current.id) { current = freshChat(); clearThread(); clientMessage("new-chat", {}); }
+  renderHistory();
+  toast("Chat deleted", "trash");
+}
+
+// Give the call the conversation on screen, so Pipecat remembers it.
+function loadIntoCall(skipLast = false) {
+  const msgs = current.msgs.filter((m) => m.content).map((m) => ({ role: m.role, content: m.content }));
+  if (skipLast) msgs.pop();
+  if (msgs.length) clientMessage("load-chat", { messages: msgs });
+  return msgs.length > 0;
 }
 
 function toast(text, ic = "spark", bad = false) {
@@ -439,7 +578,14 @@ function onMessage(raw) {
     case "bot-ready":
       setConn("live", "Live");
       setCall("ready");
-      if (pendingText) { sendText(pendingText); pendingText = null; }
+      {
+        const loaded = loadIntoCall(!!pendingText);
+        if (pendingText) {
+          const text = pendingText;
+          pendingText = null;
+          setTimeout(() => sendText(text), loaded ? 300 : 0);
+        }
+      }
       break;
     case "user-transcription": userText(d.text, d.final); break;
     case "bot-llm-started": botMsg = null; break;
@@ -531,6 +677,8 @@ async function connect() {
       send("client-ready", { version: "2.4.0", about: { library: "pipecat-call-ui", library_version: "3" } });
       clientMessage("set-source", { source: "screen", enabled: $("screen-btn").classList.contains("on") });
       if ($("cam-btn").classList.contains("on")) clientMessage("set-source", { source: "camera", enabled: true });
+      const mine = localStorage.getItem(THINKER_KEY);
+      if (mine) clientMessage("set-thinker", { name: mine });
     };
     dc.onmessage = (e) => onMessage(e.data);
 
@@ -610,10 +758,22 @@ function submitText(text) {
   else { pendingText = text; connect(); }
 }
 
-function openDrawer(open) {
-  $("drawer").classList.toggle("open", open);
-  $("drawer").setAttribute("aria-hidden", !open);
-  $("scrim").hidden = !open;
+function openPanel(id, open) {
+  const other = id === "drawer" ? "history" : "drawer";
+  if (open) { $(other).classList.remove("open"); $(other).setAttribute("aria-hidden", true); }
+  $(id).classList.toggle("open", open);
+  $(id).setAttribute("aria-hidden", !open);
+  $("scrim").hidden = !($("drawer").classList.contains("open") || $("history").classList.contains("open"));
+}
+const openDrawer = (open) => openPanel("drawer", open);
+
+function setView(v) {
+  document.body.dataset.view = v;
+  document.querySelectorAll(".vs-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.view === v);
+    b.setAttribute("aria-selected", b.dataset.view === v);
+  });
+  if (v === "chat") { $("vs-dot").hidden = true; scrollChat(); }
 }
 
 $("connect").onclick = () => (pc ? disconnect() : connect());
@@ -636,10 +796,21 @@ $("screen-btn").onclick = () => {
   toast(on ? "Pipecat can read your screen" : "Screen reading off", on ? "screen" : "screen-off");
 };
 $("profile").onchange = () => { showProfile(); clientMessage("switch-profile", { name: $("profile").value }); };
-$("thinker").onchange = () => clientMessage("set-thinker", { name: $("thinker").value });
+$("thinker").onchange = () => {
+  localStorage.setItem(THINKER_KEY, $("thinker").value);
+  clientMessage("set-thinker", { name: $("thinker").value });
+  toast(`${thinkerName($("thinker").value)} will do background tasks`, "check");
+};
 $("new-chat").onclick = newChat;
 $("open-settings").onclick = $("dock-settings").onclick = () => openDrawer(true);
-$("close-settings").onclick = $("scrim").onclick = () => openDrawer(false);
+$("close-settings").onclick = () => openDrawer(false);
+$("scrim").onclick = () => { openPanel("drawer", false); openPanel("history", false); };
+$("open-history").onclick = () => openPanel("history", !$("history").classList.contains("open"));
+$("close-history").onclick = () => openPanel("history", false);
+$("history-new").onclick = newChat;
+document.querySelectorAll(".vs-btn").forEach((b) => { b.onclick = () => setView(b.dataset.view); });
+window.addEventListener("beforeunload", saveNow);
+renderHistory();
 
 const input = $("prompt-input");
 input.oninput = () => { $("prompt-send").disabled = !input.value.trim(); };
@@ -653,10 +824,11 @@ $("prompt-voice").onclick = () => (pc ? toggleMic() : connect());
 document.querySelectorAll(".suggest").forEach((b) => { b.onclick = () => submitText(b.dataset.text); });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { openDrawer(false); input.blur(); return; }
+  if (e.key === "Escape") { openPanel("drawer", false); openPanel("history", false); input.blur(); return; }
   if (e.target.closest("select, input, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "m") toggleMic();
   else if (e.key === "n") newChat();
+  else if (e.key === "h") openPanel("history", !$("history").classList.contains("open"));
   else if (e.key === "/") { e.preventDefault(); input.focus(); }
 });
 
