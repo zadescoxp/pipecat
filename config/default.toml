@@ -74,3 +74,19 @@ keep_alive = "5m"
 base_url = "https://openrouter.ai/api/v1"
 model = ""
 api_key_env = "OPENROUTER_API_KEY"
+
+# CLI coding agents: used when the user names them ("ask Claude Code to ...") or when
+# set as [thinker].default. Skipped automatically when the CLI isn't installed.
+[thinkers.claude_code]          # persistent headless session (claude -p, stream-json)
+model = ""                      # "" = the CLI's default
+permission_mode = "dontAsk"     # read-only by default; "acceptEdits" lets it edit files
+allowed_tools = ["Read", "Grep", "Glob", "LS"]
+
+[thinkers.codex]                # codex exec --json, one process per task, thread resumed
+model = ""
+sandbox = "read-only"           # read-only | workspace-write
+resume = true
+
+[thinkers.gemini_cli]           # gemini -p --output-format stream-json
+model = ""
+approval_mode = "default"       # default refuses edits headless; auto_edit allows them
