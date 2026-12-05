@@ -7,6 +7,10 @@
   generator so no more GPU time is spent on the abandoned reply.
 - A PromptCacheState keeps the KV cache between turns, so only the new part of the
   conversation is prefilled each turn (system prompt + history stay cached).
+- Vision: providers attach the latest *changed* camera frame to the user's turn. Only
+  one image lives in the KV cache at a time; older image turns are rendered as a text
+  note ("[camera frame] ..."), so a re-render never pairs old image slots with new
+  pixels. An image turn is a full prefill; the text turns after it hit the cache again.
 """
 
 from __future__ import annotations
@@ -31,8 +35,10 @@ from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.llm_service import LLMService
 
 from agentcall.mlx_worker import run_mlx, run_mlx_sync
+from agentcall.talker.extras import IMAGE_MARK, TurnExtrasProvider
 
-_MARKDOWN = re.compile(r"[*#`_]+")
+# Markdown markers and emoji/pictographs: nothing the TTS should try to pronounce.
+_MARKDOWN = re.compile(r"[*#`_]+|[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]+")
 _SENTINEL = object()
 
 
@@ -60,20 +66,35 @@ class TalkerModel:
         tok = getattr(self.processor, "tokenizer", self.processor)
         return tok.decode(ids, skip_special_tokens=False)
 
-    def stream(self, prompt: str, *, max_tokens: int, temperature: float, cache: Any):
+    def stream(
+        self, prompt: str, *, max_tokens: int, temperature: float, cache: Any, image: Any = None
+    ):
         return stream_generate(
             self.model,
             self.processor,
             prompt,
-            image=None,
+            image=image,
             max_tokens=max_tokens,
             temperature=temperature,
             prompt_cache_state=cache,
         )
 
-    def warm(self, system_prompt: str) -> None:
+    def warm(self, system_prompt: str, image_size: tuple[int, int] | None = (448, 336)) -> None:
+        """Run a text turn and an image turn once, so the first real turns don't pay
+        one-time kernel compilation (the vision path costs ~1 s the first time)."""
         msgs = [{"role": "system", "content": system_prompt}, {"role": "user", "content": "Hi"}]
         for _ in self.stream(self.format_prompt(msgs), max_tokens=4, temperature=0.0, cache=None):
+            pass
+        if image_size is None:
+            return
+        from PIL import Image
+
+        img = Image.new("RGB", image_size, "gray")
+        content = [{"type": "image"}, {"type": "text", "text": "What is this?"}]
+        msgs = [{"role": "system", "content": system_prompt}, {"role": "user", "content": content}]
+        for _ in self.stream(
+            self.format_prompt(msgs), max_tokens=2, temperature=0.0, cache=None, image=[img]
+        ):
             pass
 
 
@@ -217,9 +238,12 @@ class MLXTalkerService(LLMService):
         temperature: float = 0.7,
         history_turns: int = 12,
         prompt_cache: bool = True,
+        providers: list[TurnExtrasProvider] | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
+        self._providers = providers or []
+        self._live_image_content: str | None = None  # user message whose image is cached
         self._talker = model
         self._system_prompt = system_prompt
         self._max_tokens = max_tokens
@@ -231,8 +255,49 @@ class MLXTalkerService(LLMService):
     def can_generate_metrics(self) -> bool:
         return True
 
-    def _build_messages(self, context: LLMContext) -> list[dict[str, str]]:
-        return build_messages(context.get_messages(), self._system_prompt, self._history_messages)
+    def _build_messages(self, context: LLMContext) -> list[dict[str, Any]]:
+        msgs = build_messages(context.get_messages(), self._system_prompt, self._history_messages)
+        out: list[dict[str, Any]] = []
+        for m in msgs:
+            if m["role"] == "user" and m["content"] == self._live_image_content:
+                text = m["content"].replace(IMAGE_MARK, "", 1)
+                out.append(
+                    {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": text}]}
+                )
+            else:
+                out.append(m)
+        return out
+
+    def _collect_extras(self, context: LLMContext) -> tuple[Any, list]:
+        """Ask providers for this turn's extras and annotate the last user message."""
+        image, texts, used = None, [], []
+        for p in self._providers:
+            ex = p.take()
+            if ex is None:
+                continue
+            used.append(p)
+            if ex.image is not None and image is None:
+                image = ex.image
+            if ex.text:
+                texts.append(ex.text)
+        if image is None and not texts:
+            return None, used
+        last_user = next(
+            (
+                m
+                for m in reversed(context.get_messages())
+                if isinstance(m, dict) and m.get("role") == "user"
+            ),
+            None,
+        )
+        if last_user is None or not isinstance(last_user.get("content"), str):
+            for p in used:
+                p.undo()
+            return None, []
+        prefix = (IMAGE_MARK if image is not None else "") + "".join(t + "\n" for t in texts)
+        if not last_user["content"].startswith(prefix):
+            last_user["content"] = prefix + last_user["content"]
+        return image, used
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
@@ -242,12 +307,22 @@ class MLXTalkerService(LLMService):
             await self.push_frame(frame, direction)
 
     async def _generate(self, context: LLMContext) -> None:
+        image, used_providers = self._collect_extras(context)
+        prev_live = self._live_image_content
+        if image is not None:
+            # This turn's user message becomes the one live image; older ones are text.
+            plain = build_messages(
+                context.get_messages(), self._system_prompt, self._history_messages
+            )
+            self._live_image_content = next(
+                (m["content"] for m in reversed(plain) if m["role"] == "user"), None
+            )
         messages = self._build_messages(context)
         if len(messages) < 2:
             return
-        if self._use_cache:
+        if self._use_cache and image is None:
             prompt, incremental = self._prompter.build(messages)
-        else:
+        else:  # image turns are a full render: one image, older ones as text notes
             prompt, incremental = self._talker.format_prompt(messages), False
         raw_reply: list[str] = []
         snap = self._prompter.snapshot() if self._use_cache else None
@@ -269,6 +344,7 @@ class MLXTalkerService(LLMService):
                 max_tokens=self._max_tokens,
                 temperature=self._temperature,
                 cache=self._prompter.cache if self._use_cache else None,
+                image=[image] if image is not None else None,
             )
             while True:
                 res = await run_mlx(next, gen, _SENTINEL)
@@ -280,7 +356,7 @@ class MLXTalkerService(LLMService):
                     logger.debug(
                         f"Talker TTFT {1000 * (time.perf_counter() - t0):.0f} ms "
                         f"(prompt {res.prompt_tokens} tok, cached {cached}, "
-                        f"incremental={incremental})"
+                        f"incremental={incremental}, image={image is not None})"
                     )
                 n_tokens += 1
                 raw_reply.append(res.text or "")
@@ -309,6 +385,9 @@ class MLXTalkerService(LLMService):
                 await asyncio.shield(run_mlx(gen.close))
                 ok = await asyncio.shield(run_mlx(self._prompter.restore, snap))
                 logger.debug(f"Talker cache restored after cancel: {ok}")
+                self._live_image_content = prev_live
+                for p in used_providers:
+                    p.undo()
             await self.stop_ttfb_metrics()
             await self.stop_processing_metrics()
             if not cancelled:
