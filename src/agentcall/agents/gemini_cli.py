@@ -38,6 +38,11 @@ class GeminiCLIAdapter(QueueAdapter):
         self._model = model
         self._approval = approval_mode
         self._extra = extra_args or []
+        self._env: dict[str, str] = {}
+
+    def set_env(self, env: dict[str, str]) -> None:
+        """Extra environment, e.g. the MCP settings file from the tools layer."""
+        self._env.update(env)
 
     @classmethod
     def from_config(cls, name: str, cfg: dict[str, Any], **kw: Any) -> GeminiCLIAdapter:
@@ -59,7 +64,9 @@ class GeminiCLIAdapter(QueueAdapter):
         return cmd + list(self._extra)
 
     async def _run(self, task_id: str, task: AgentTask) -> None:
-        proc = JsonlProcess(self.build_command(task_prompt(task)), cwd=task.cwd)
+        proc = JsonlProcess(
+            self.build_command(task_prompt(task)), cwd=task.cwd, env=self._env or None
+        )
         await proc.start()
         self._emit(task_id, "progress", f"Started with Gemini CLI ({self._model or 'default'})")
         try:
