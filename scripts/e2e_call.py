@@ -187,6 +187,11 @@ async def main():
     ap.add_argument(
         "--task", action="store_true", help="delegate a task to the thinker, wait for its result"
     )
+    ap.add_argument(
+        "--tools",
+        action="store_true",
+        help="MCP write with spoken confirmation + profile switch (app needs an MCP config)",
+    )
     args = ap.parse_args()
 
     questions = [
@@ -201,6 +206,14 @@ async def main():
         questions = [
             "Please look at the file mlx worker dot py in this project and tell me what it does.",
             "__WAIT_RESULT__",
+        ]
+
+    if args.tools:
+        questions = [
+            "Please save a note that says buy oat milk.",
+            "Yes, go ahead.",
+            "__WAIT_RESULT__",
+            "Switch to trading mode.",
         ]
 
     mic = FakeMic()
@@ -262,7 +275,7 @@ async def main():
         await wait_for(lambda f=first or end: rec.silent_after(f), 20)
         await asyncio.sleep(0.8)
 
-    if not args.no_bargein and not args.camera and not args.task:
+    if not args.no_bargein and not args.camera and not args.task and not args.tools:
         dur = mic.say(tts_say(long_q))
         end = await wait_for(lambda: mic.speech_end_at, dur + 5)
         first = await wait_for(lambda e=end: rec.first_loud_after(e), 10)
