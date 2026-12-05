@@ -38,6 +38,8 @@ from agentcall.talker.extras import CameraProvider
 from agentcall.talker.llm import MLXTalkerService, TalkerModel
 from agentcall.talker.prompts import TALKER_SYSTEM_PROMPT
 from agentcall.vision.frame_buffer import FrameBuffer, FrameBufferProcessor
+from agentcall.vision.screen import ScreenReader
+from agentcall.vision.screen_provider import ScreenProvider
 
 
 @dataclass
@@ -91,7 +93,16 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
         color_threshold=cam["color_threshold"],
         max_age=cam["max_age_secs"],
     )
-    providers = [CameraProvider(frames)] if cam["enabled"] else []
+    providers: list = [CameraProvider(frames)] if cam["enabled"] else []
+    scr = cfg["screen"]
+    screen = None
+    if scr["enabled"]:
+        screen = ScreenProvider(
+            ScreenReader(ignore_titles=tuple(scr["ignore_titles"]), ocr=scr["ocr_fallback"]),
+            interval=scr["interval_secs"],
+            max_chars=scr["max_chars"],
+        )
+        providers.append(screen)
     stt = ParakeetSTTService(model=models.stt)
     talker_cfg = cfg["talker"]
     llm = MLXTalkerService(
@@ -146,10 +157,14 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
     @transport.event_handler("on_client_connected")
     async def _on_connected(_transport, _client):
         logger.info("Client connected")
+        if screen is not None:
+            await screen.start()
 
     @transport.event_handler("on_client_disconnected")
     async def _on_disconnected(_transport, _client):
         logger.info(f"Client disconnected. Latency: {latency.summary()}")
+        if screen is not None:
+            await screen.stop()
         log_memory("call end", cfg["memory"]["warn_free_gb"])
         await task.cancel()
 
