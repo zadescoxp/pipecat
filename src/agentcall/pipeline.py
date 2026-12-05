@@ -248,9 +248,19 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
         **cfg.get("power", {}),
     }
 
+    def restored_messages(raw: Any, limit: int = 30) -> list[dict[str, str]]:
+        """A past chat sent by the UI, reduced to plain user/assistant text."""
+        out = []
+        for m in raw if isinstance(raw, list) else []:
+            if isinstance(m, dict) and m.get("role") in ("user", "assistant"):
+                text = str(m.get("content", "")).strip()[:2000]
+                if text:
+                    out.append({"role": m["role"], "content": text})
+        return out[-limit:]
+
     def _seeing() -> dict:
         """What the talker can see right now, for the UI."""
-        snap = screen.latest() if screen is not None and screen.enabled else None
+        snap = screen.latest if screen is not None and screen.enabled else None
         return {
             "screen": {"app": snap.app, "title": snap.title[:80]} if snap else None,
             "camera": bool(camera is not None and camera.enabled),
@@ -284,11 +294,11 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
         elif msg.type == "cancel-task":
             if await controller.cancel():
                 await hooks.say("Okay, I stopped that task.")
-        elif msg.type == "new-chat":
+        elif msg.type in ("new-chat", "load-chat"):
             await task.rtvi.interrupt_bot()
-            context.set_messages([])
+            context.set_messages(restored_messages(data.get("messages")))
             await llm.new_conversation()
-            logger.info("UI: new chat")
+            logger.info(f"UI: {msg.type} ({len(context.get_messages())} messages)")
         await monitor.tick()
 
     async def on_profile(profile: Profile) -> None:
