@@ -1,11 +1,12 @@
 // Pipecat call UI: WebRTC to the local bot (SmallWebRTC) + RTVI messages on a data channel.
 // Kept light on purpose: one requestAnimationFrame loop (only while a call is up and the
-// tab is visible) reads two tiny audio analysers to move the cat's mouth and the orb.
+// tab is visible) reads two tiny audio analysers to make the orb react to voices.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
 const RTVI = "rtvi-ai";
 const TARGET_MS = 1000;
+const icon = (name, cls = "ic sm") => `<svg class="${cls}"><use href="#i-${name}"/></svg>`;
 
 let pc = null;
 let dc = null;
@@ -13,41 +14,62 @@ let mic = null;
 let cam = null;
 let camSender = null;
 let msgId = 0;
-let state = "offline";
+let callState = "offline";
+let pendingText = null; // typed before the call was up
 const tasks = new Map();
 const latencies = [];
 
-// ================================================================ stage / mascot
-const STATES = {
-  offline:    ["Say hi to Pipecat", "Your local AI on a call. It hears you, reads your screen and can see through your camera."],
-  connecting: ["Waking up…", "Connecting to your local models"],
-  ready:      ["I'm all ears", "Just start talking. Pause whenever you like."],
-  listening:  ["Listening…", ""],
-  thinking:   ["Thinking…", ""],
-  speaking:   ["Speaking", ""],
+// ================================================================ call stage
+const STATE_TEXT = {
+  offline: "Ready when you are",
+  connecting: "Connecting",
+  ready: "Listening for you",
+  listening: "Listening",
+  thinking: "Thinking",
+  speaking: "Speaking",
 };
 
-function setStage(next, sub) {
-  const stage = $("stage");
-  if (next !== state) {
-    state = next;
-    stage.dataset.state = next;
-    const label = $("state-label");
-    label.textContent = STATES[next][0];
-    label.classList.remove("swap");
-    void label.offsetWidth; // restart the swap-in animation
-    label.classList.add("swap");
-  }
-  $("state-sub").textContent = sub ?? STATES[next][1];
-  if (next !== "thinking") hideTyping();
+function setCall(state) {
+  if (state === callState) return;
+  callState = state;
+  $("call").dataset.state = state;
+  $("state-text").textContent = STATE_TEXT[state];
+  if (state === "offline") setCaption("Start a call and just talk.", "idle");
+  if (state === "ready" && !captionWords) setCaption("Go ahead, I'm listening.", "idle");
 }
 
-function hop() {
-  const cat = $("cat");
-  cat.classList.remove("hop");
-  void cat.getBoundingClientRect();
-  cat.classList.add("hop");
-  setTimeout(() => cat.classList.remove("hop"), 800);
+// Caption: the words being said right now, fading in one by one.
+let captionWords = 0;
+function setCaption(text, cls = "") {
+  const c = $("caption");
+  c.className = `caption ${cls}`;
+  c.textContent = text;
+  captionWords = 0;
+}
+
+function appendWords(el, text) {
+  const frag = document.createDocumentFragment();
+  const parts = text.split(/(\s+)/).filter(Boolean);
+  let i = 0;
+  for (const p of parts) {
+    if (/^\s+$/.test(p)) { frag.appendChild(document.createTextNode(" ")); continue; }
+    const s = document.createElement("span");
+    s.className = "w";
+    s.style.animationDelay = `${Math.min(i++, 12) * 45}ms`;
+    s.textContent = p;
+    frag.appendChild(s);
+  }
+  el.appendChild(frag);
+  return i;
+}
+
+function captionBot(text) {
+  const c = $("caption");
+  if (!c.classList.contains("bot")) { c.className = "caption bot"; c.textContent = ""; captionWords = 0; }
+  if (c.textContent && !/^[\s.,!?;:]/.test(text)) c.appendChild(document.createTextNode(" "));
+  captionWords += appendWords(c, text.trim());
+  // keep the latest words in view: drop old sentences once the caption gets long
+  while (c.textContent.length > 190 && c.firstChild) c.firstChild.remove();
 }
 
 // ---------------------------------------------------------------- audio levels
@@ -56,7 +78,6 @@ let botAnalyser = null;
 let micAnalyser = null;
 let rafId = 0;
 let lastPaint = 0;
-let mouth = 0;
 let level = 0;
 const buf = new Uint8Array(256);
 
@@ -78,22 +99,13 @@ function rms(a) {
 
 function tick(now) {
   rafId = requestAnimationFrame(tick);
-  if (now - lastPaint < 33) return; // ~30 fps is plenty for a mouth
+  if (now - lastPaint < 33) return; // ~30 fps is plenty
   lastPaint = now;
-  let targetMouth = 0;
-  let targetLevel = 0;
-  if (state === "speaking" && botAnalyser) {
-    targetMouth = Math.min(1, Math.max(0, (rms(botAnalyser) - 0.012) * 9));
-    targetLevel = targetMouth;
-  } else if (state === "listening" && micAnalyser) {
-    targetLevel = Math.min(1, Math.max(0, (rms(micAnalyser) - 0.01) * 7));
-  }
-  let m = mouth + (targetMouth - mouth) * (targetMouth > mouth ? 0.7 : 0.35);
-  if (m < 0.02) m = 0;
-  const l = level + (targetLevel - level) * 0.35;
-  if (Math.abs(m - mouth) > 0.01 || (m === 0 && mouth !== 0)) $("cat").style.setProperty("--mouth", m.toFixed(2));
-  if (Math.abs(l - level) > 0.01) $("stage").style.setProperty("--level", l.toFixed(2));
-  mouth = m;
+  let target = 0;
+  if (callState === "speaking" && botAnalyser) target = Math.min(1, Math.max(0, (rms(botAnalyser) - 0.012) * 8));
+  else if (callState === "listening" && micAnalyser) target = Math.min(1, Math.max(0, (rms(micAnalyser) - 0.01) * 7));
+  const l = level + (target - level) * (target > level ? 0.5 : 0.25);
+  if (Math.abs(l - level) > 0.008) $("call").style.setProperty("--level", l.toFixed(3));
   level = l;
 }
 
@@ -101,16 +113,37 @@ function startLoop() { if (!rafId && pc && !document.hidden) rafId = requestAnim
 function stopLoop() {
   cancelAnimationFrame(rafId);
   rafId = 0;
-  mouth = level = 0;
-  $("cat").style.setProperty("--mouth", 0);
-  $("stage").style.setProperty("--level", 0);
+  level = 0;
+  $("call").style.setProperty("--level", 0);
 }
 document.addEventListener("visibilitychange", () => (document.hidden ? stopLoop() : startLoop()));
+
+// ---------------------------------------------------------------- call timer
+let callStart = 0;
+let timerId = 0;
+function fmt(secs) { return `${String(Math.floor(secs / 60)).padStart(2, "0")}:${String(secs % 60).padStart(2, "0")}`; }
+function startTimer() {
+  callStart = Date.now();
+  $("timer").hidden = $("timer-sep").hidden = false;
+  const paint = () => {
+    const t = fmt(Math.floor((Date.now() - callStart) / 1000));
+    $("timer").textContent = t;
+    $("call-sub").textContent = t;
+  };
+  paint();
+  timerId = setInterval(paint, 1000);
+}
+function stopTimer() {
+  clearInterval(timerId);
+  $("timer").hidden = $("timer-sep").hidden = true;
+  $("call-sub").textContent = "Voice assistant";
+}
 
 // ================================================================ config / status
 const nice = (s) => s.replace(/[_-]/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 const THINKERS = { local: "Local model (Ollama)", openrouter: "OpenRouter", claude_code: "Claude Code", codex: "Codex", gemini_cli: "Gemini CLI" };
 const thinkerName = (n) => THINKERS[n] || nice(n);
+const shortThinker = (n) => ({ local: "Local model" })[n] || thinkerName(n);
 
 async function loadConfig() {
   const cfg = await (await fetch("/api/config")).json();
@@ -131,10 +164,8 @@ async function loadConfig() {
 
 function showProfile() {
   const o = $("profile").selectedOptions[0];
-  $("profile-desc").textContent = o ? o.dataset.desc : "";
-  const pill = $("profile-pill");
-  pill.hidden = !o;
-  if (o) pill.textContent = `${o.textContent} mode`;
+  const d = o ? o.dataset.desc : "";
+  $("profile-desc").textContent = d ? nice(d) : "";
 }
 
 function applyStatus(s) {
@@ -149,55 +180,60 @@ function applyStatus(s) {
   $("st-thermal").textContent = p.thermal ? nice(p.thermal) : "–";
   $("st-thermal").className = `v ${["serious", "critical"].includes(p.thermal) ? "critical" : ""}`;
   const v = s.vision || {};
-  $("st-vision").textContent = v.camera_interval ? `camera every ${v.camera_interval}s · screen every ${v.screen_interval}s` : "–";
+  $("st-vision").textContent = v.camera_interval ? `Camera every ${v.camera_interval}s, screen every ${v.screen_interval}s (${v.reason || "normal"}).` : "";
   if (s.profile && $("profile").value !== s.profile) { $("profile").value = s.profile; showProfile(); }
   if (s.thinkers) {
     for (const o of $("thinker").options) {
       o.disabled = !s.thinkers.includes(o.value);
-      o.textContent = thinkerName(o.value) + (o.disabled ? " (unavailable)" : "");
+      o.textContent = thinkerName(o.value) + (o.disabled ? " · unavailable" : "");
     }
   }
   if (s.thinker && $("thinker").value !== s.thinker) $("thinker").value = s.thinker;
-  $("cancel").disabled = !(s.running_tasks > 0);
   const seen = s.seeing && s.seeing.screen;
-  $("seeing").hidden = !(pc && seen && seen.app);
-  if (seen && seen.app) $("seeing-text").textContent = seen.title ? `${seen.app} — ${seen.title}` : seen.app;
+  $("seeing").hidden = !(pc && seen && seen.app && $("screen-btn").classList.contains("on"));
+  if (seen && seen.app) $("seeing-text").textContent = seen.title ? `${seen.app} · ${seen.title}` : seen.app;
 }
 
-// ================================================================ transcript
+// ================================================================ chat thread
 // One user bubble per turn: speech segments split by pauses are appended to the same
 // bubble until Pipecat starts answering.
 let userTurn = null; // { el, text }
-let botBubble = null;
-let typingEl = null;
+let botMsg = null; // { el, body, text }
+let thinkingEl = null;
+let thinkingTimer = 0;
 
-function chatBox() {
-  const box = $("transcript");
-  box.querySelector(".empty-hero")?.remove();
-  return box;
+function thread() {
+  $("hero").classList.add("gone");
+  return $("thread");
 }
 
 function scrollChat() {
-  const box = $("transcript");
-  box.scrollTop = box.scrollHeight;
+  const box = $("chat");
+  requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
 }
 
-function addMsg(kind, text) {
-  const el = document.createElement("div");
-  el.className = `msg ${kind}`;
-  el.textContent = text;
-  const box = chatBox();
-  box.insertBefore(el, typingEl && typingEl.parentNode === box ? typingEl : null);
+function insert(el) {
+  const t = thread();
+  t.insertBefore(el, thinkingEl && thinkingEl.parentNode === t ? thinkingEl : null);
   scrollChat();
   return el;
+}
+
+function note(text) {
+  const el = document.createElement("div");
+  el.className = "note";
+  el.textContent = text;
+  insert(el);
 }
 
 function userText(text, final) {
   text = (text || "").trim();
   if (!text) return;
   if (!userTurn) {
-    userTurn = { el: addMsg("user", ""), text: "" };
-    botBubble = null;
+    const el = document.createElement("div");
+    el.className = "msg user";
+    userTurn = { el: insert(el), text: "" };
+    botMsg = null;
   }
   const t = userTurn;
   if (final) {
@@ -210,92 +246,133 @@ function userText(text, final) {
     live.textContent = text;
     t.el.appendChild(live);
   }
+  if (callState === "listening" || callState === "thinking") setCaption(t.el.textContent, "user");
   scrollChat();
 }
 
 function botText(text) {
-  if (!text) return;
-  hideTyping();
+  if (!text || !text.trim()) return;
+  hideThinking();
   userTurn = null; // the bot answered: the next words start a new user bubble
-  if (!botBubble) botBubble = addMsg("bot", "");
-  const sep = botBubble.textContent && !/^[\s.,!?;:]/.test(text) ? " " : "";
-  botBubble.textContent += sep + text.trim();
-  if (state === "speaking") $("state-sub").textContent = text.trim();
+  if (!botMsg) {
+    const el = document.createElement("div");
+    el.className = "msg bot";
+    el.innerHTML = `<div class="body"></div><div class="tools"><button class="tool copy" title="Copy">${icon("copy")}Copy</button></div>`;
+    botMsg = { el: insert(el), body: el.querySelector(".body"), text: "" };
+    const m = botMsg;
+    el.querySelector(".copy").onclick = async (e) => {
+      await navigator.clipboard?.writeText(m.text).catch(() => {});
+      e.currentTarget.innerHTML = `${icon("check")}Copied`;
+      setTimeout(() => { e.target.closest(".copy").innerHTML = `${icon("copy")}Copy`; }, 1400);
+    };
+  }
+  const sep = botMsg.text && !/^[\s.,!?;:]/.test(text) ? " " : "";
+  botMsg.text += sep + text.trim();
+  if (sep) botMsg.body.appendChild(document.createTextNode(" "));
+  appendWords(botMsg.body, text.trim());
+  captionBot(text);
   scrollChat();
 }
 
-function showTyping() {
-  if (typingEl) return;
-  typingEl = document.createElement("div");
-  typingEl.className = "typing";
-  typingEl.innerHTML = "<i></i><i></i><i></i>";
-  chatBox().appendChild(typingEl);
+function showThinking() {
+  if (thinkingEl) return;
+  thinkingEl = document.createElement("div");
+  thinkingEl.className = "thinking";
+  thinkingEl.innerHTML = `${icon("spark")}<span class="shiny">Thinking</span><span class="secs">0.0s</span>`;
+  thread().appendChild(thinkingEl);
+  const t0 = performance.now();
+  const secs = thinkingEl.querySelector(".secs");
+  thinkingTimer = setInterval(() => { secs.textContent = `${((performance.now() - t0) / 1000).toFixed(1)}s`; }, 100);
   scrollChat();
 }
 
-function hideTyping() {
-  typingEl?.remove();
-  typingEl = null;
+function hideThinking() {
+  clearInterval(thinkingTimer);
+  thinkingEl?.remove();
+  thinkingEl = null;
 }
 
-function toast(text, bad = false) {
+function newChat() {
+  hideThinking();
+  $("thread").innerHTML = "";
+  $("hero").classList.remove("gone");
+  userTurn = botMsg = null;
+  tasks.clear();
+  clientMessage("new-chat", {});
+  if (pc) setCaption("Fresh start. What's next?", "idle");
+  toast("New chat", "new");
+}
+
+function toast(text, ic = "spark", bad = false) {
   const el = document.createElement("div");
   el.className = `toast${bad ? " bad" : ""}`;
-  el.textContent = text;
+  el.innerHTML = `${icon(bad ? "alert" : ic)}<span></span>`;
+  el.querySelector("span").textContent = text;
   $("toasts").appendChild(el);
-  setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 300); }, 3800);
+  setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 300); }, 3200);
 }
 
-// ================================================================ tasks
-function updateWorkChip() {
-  const running = [...tasks.values()].filter((t) => t.running);
-  const n = running.length;
-  $("task-count").hidden = n === 0;
-  $("task-count").textContent = n;
-  $("work-chip").hidden = n === 0;
-  if (n) $("work-text").textContent = `${thinkerName(running[0].backend)}: ${running[0].instruction}`;
-}
-
+// ================================================================ tasks (Thought Line cards)
 function taskEvent(ev) {
-  const box = $("tasks");
-  box.querySelector(".empty")?.remove();
   let t = tasks.get(ev.id);
   if (!t) {
     const el = document.createElement("div");
-    el.className = "task running";
-    el.innerHTML = `<div class="top"><span class="backend"></span><span class="badge">running</span></div>
-      <div class="instr"></div><ul class="events"></ul>`;
-    el.querySelector(".backend").textContent = thinkerName(ev.backend);
-    el.querySelector(".instr").textContent = ev.instruction;
-    box.prepend(el);
-    t = { el, started: ev.ts, running: true, backend: ev.backend, instruction: ev.instruction };
+    el.className = "task running open";
+    el.innerHTML = `<button class="task-head"><span class="state"><span class="spinner"></span></span>
+        <span class="title shiny"></span><span class="meta"></span>${icon("chev", "ic sm chev")}</button>
+      <div class="task-body"><div><ul class="steps"></ul><div class="out"></div></div></div>`;
+    el.querySelector(".title").textContent = ev.instruction;
+    el.querySelector(".task-head").onclick = () => el.classList.toggle("open");
+    const out = el.querySelector(".out");
+    out.innerHTML = `<div class="task-actions"><button class="tool">${icon("stop")}Stop task</button></div>`;
+    out.querySelector(".tool").onclick = () => clientMessage("cancel-task", {});
+    insert(el);
+    t = { el, started: ev.ts, running: true, backend: ev.backend };
+    t.tick = setInterval(() => {
+      el.querySelector(".meta").textContent = `${shortThinker(t.backend)} · ${Math.round(Date.now() / 1000 - t.started)}s`;
+    }, 1000);
+    el.querySelector(".meta").textContent = `${shortThinker(ev.backend)} · 0s`;
     tasks.set(ev.id, t);
   }
   if (ev.kind === "progress" || ev.kind === "tool") {
     const li = document.createElement("li");
-    li.textContent = ev.kind === "tool" ? `tool · ${ev.text}` : ev.text;
-    const ul = t.el.querySelector(".events");
+    li.textContent = ev.kind === "tool" ? `Using ${ev.text}` : ev.text;
+    const ul = t.el.querySelector(".steps");
     ul.appendChild(li);
     while (ul.children.length > 6) ul.firstChild.remove();
-  } else {
-    t.running = false;
-    const secs = Math.round(ev.ts - t.started);
-    const done = ev.kind === "result";
-    const cancelled = ev.text === "cancelled";
-    t.el.className = `task ${done ? "result" : "error"}`;
-    t.el.querySelector(".badge").textContent = done ? `done · ${secs}s` : cancelled ? "cancelled" : "failed";
-    if (!cancelled) {
-      const d = document.createElement("details");
-      d.open = done;
-      d.innerHTML = `<summary>${done ? "Result" : "Error"}</summary><pre></pre>`;
-      d.querySelector("pre").textContent = ev.text;
-      t.el.appendChild(d);
-    }
+    scrollChat();
+    return;
   }
-  updateWorkChip();
+  clearInterval(t.tick);
+  t.running = false;
+  const secs = Math.round(ev.ts - t.started);
+  const done = ev.kind === "result";
+  const cancelled = ev.text === "cancelled";
+  t.el.className = `task ${done ? "result" : "error"}`;
+  const title = t.el.querySelector(".title");
+  title.classList.remove("shiny");
+  t.el.querySelector(".state").innerHTML = icon(done ? "check" : cancelled ? "stop" : "alert");
+  t.el.querySelector(".meta").textContent = `${shortThinker(t.backend)} · ${done ? `done in ${secs}s` : cancelled ? "stopped" : "failed"}`;
+  if (!cancelled) {
+    const out = t.el.querySelector(".out");
+    out.innerHTML = `<pre></pre><div class="task-actions"><button class="tool">${icon("copy")}Copy result</button></div>`;
+    out.querySelector("pre").textContent = ev.text;
+    out.querySelector(".tool").onclick = () => { navigator.clipboard?.writeText(ev.text); toast("Copied", "check"); };
+  }
 }
 
 // ================================================================ latency
+function countUp(el, to) {
+  const from = parseInt(el.textContent, 10) || 0;
+  const t0 = performance.now();
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / 450);
+    el.textContent = `${Math.round(from + (to - from) * (1 - Math.pow(1 - k, 3)))} ms`;
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
 function latencyRow(r) {
   latencies.push(r.total_ms);
   const st = r.stages || {};
@@ -308,8 +385,8 @@ function latencyRow(r) {
   const ms = Math.round(r.total_ms);
   const cls = ms < TARGET_MS ? "good" : ms < 1300 ? "slow" : "bad";
   $("lat-pill").hidden = false;
-  $("lat-last").textContent = `${ms} ms`;
   $("lat-last").className = cls;
+  countUp($("lat-last"), ms);
 
   const scale = Math.max(1600, r.total_ms);
   const row = document.createElement("div");
@@ -328,24 +405,29 @@ function latencyRow(r) {
   target.style.left = `${(100 * TARGET_MS) / scale}%`;
   bar.appendChild(target);
   const box = $("latency");
-  box.querySelector(".empty")?.remove();
+  box.querySelector(".hint")?.remove();
   box.prepend(row);
-  while (box.children.length > 12) box.lastChild.remove();
+  while (box.children.length > 10) box.lastChild.remove();
   const sorted = [...latencies].sort((a, b) => a - b);
-  $("lat-summary").textContent = `median ${Math.round(sorted[Math.floor(sorted.length / 2)])} ms · ${sorted.length} replies`;
+  $("lat-summary").textContent = `median ${Math.round(sorted[Math.floor(sorted.length / 2)])} ms`;
 }
 
 // ================================================================ RTVI
 function send(type, data) {
-  if (!dc || dc.readyState !== "open") return;
+  if (!dc || dc.readyState !== "open") return false;
   dc.send(JSON.stringify({ label: RTVI, type, id: `ui-${++msgId}`, data }));
+  return true;
 }
 
 function clientMessage(t, d) { send("client-message", { t, d }); }
 
+function sendText(text) {
+  send("send-text", { content: text, options: { run_immediately: true, audio_response: true } });
+}
+
 function setConn(cls, text) {
-  $("conn").className = `pill ${cls}`;
-  $("conn-text").textContent = text;
+  $("status-pill").className = `status-pill ${cls}`;
+  $("status-text").textContent = text;
 }
 
 function onMessage(raw) {
@@ -354,16 +436,20 @@ function onMessage(raw) {
   if (m.label !== RTVI) return;
   const d = m.data || {};
   switch (m.type) {
-    case "bot-ready": setConn("live", "Live"); setStage("ready"); break;
+    case "bot-ready":
+      setConn("live", "Live");
+      setCall("ready");
+      if (pendingText) { sendText(pendingText); pendingText = null; }
+      break;
     case "user-transcription": userText(d.text, d.final); break;
-    case "bot-llm-started": botBubble = null; break;
+    case "bot-llm-started": botMsg = null; break;
     case "bot-tts-text": botText(d.text); break;
-    case "user-started-speaking": hideTyping(); setStage("listening"); break;
-    case "user-stopped-speaking": setStage("thinking"); showTyping(); break;
-    case "bot-started-speaking": userTurn = null; setStage("speaking"); break;
-    case "bot-stopped-speaking": setStage("ready"); botBubble = null; break;
+    case "user-started-speaking": hideThinking(); setCall("listening"); setCaption("", "user"); break;
+    case "user-stopped-speaking": setCall("thinking"); showThinking(); break;
+    case "bot-started-speaking": userTurn = null; setCall("speaking"); break;
+    case "bot-stopped-speaking": setCall("ready"); botMsg = null; break;
     case "server-message": serverMessage(d); break;
-    case "error": toast(`Error: ${d.error || JSON.stringify(d)}`, true); break;
+    case "error": toast(d.error || "Something went wrong", "alert", true); break;
   }
 }
 
@@ -375,9 +461,9 @@ function serverMessage(d) {
     case "profile":
       $("profile").value = d.name;
       showProfile();
-      toast(`Switched to ${nice(d.name)} mode`);
+      toast(`${nice(d.name)} mode`, "spark");
       break;
-    case "tool": addMsg("note", `${d.name}: ${String(d.result).slice(0, 160)}`); break;
+    case "tool": note(`${d.name}: ${String(d.result).slice(0, 120)}`); break;
   }
 }
 
@@ -410,12 +496,14 @@ function setCallButton(mode) {
   b.classList.toggle("end", mode === "end");
   b.classList.toggle("busy", mode === "busy");
   b.disabled = mode === "busy";
-  $("connect-text").textContent = mode === "end" ? "End call" : mode === "busy" ? "Connecting" : "Start call";
+  b.title = mode === "end" ? "End call" : mode === "busy" ? "Connecting" : "Start call";
 }
 
 async function connect() {
+  if (pc) return;
   setConn("connecting", "Connecting");
-  setStage("connecting");
+  setCall("connecting");
+  setCaption("Waking up your local models…", "idle");
   setCallButton("busy");
   try {
     mic = await navigator.mediaDevices.getUserMedia({
@@ -440,7 +528,7 @@ async function connect() {
     };
     dc = pc.createDataChannel("rtvi", { ordered: true });
     dc.onopen = () => {
-      send("client-ready", { version: "2.4.0", about: { library: "pipecat-call-ui", library_version: "2" } });
+      send("client-ready", { version: "2.4.0", about: { library: "pipecat-call-ui", library_version: "3" } });
       clientMessage("set-source", { source: "screen", enabled: $("screen-btn").classList.contains("on") });
       if ($("cam-btn").classList.contains("on")) clientMessage("set-source", { source: "camera", enabled: true });
     };
@@ -457,20 +545,22 @@ async function connect() {
     const ans = await res.json();
     await pc.setRemoteDescription({ sdp: ans.sdp, type: ans.type });
     setConn("live", "Live");
-    setStage("ready");
-    hop();
-    addMsg("note", `Call started · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
+    setCall("ready");
+    setCaption("Go ahead, I'm listening.", "idle");
     setCallButton("end");
     $("mic-btn").disabled = false;
     $("mic-btn").classList.add("on");
+    startTimer();
     startLoop();
+    note(`Call started · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
   } catch (err) {
-    toast(`Couldn't connect: ${err.message}`, true);
+    toast(`Couldn't connect: ${err.message}`, "alert", true);
     disconnect();
   }
 }
 
 function disconnect() {
+  const wasLive = !!pc;
   try { send("disconnect-bot", {}); } catch {}
   dc?.close();
   pc?.close();
@@ -478,15 +568,18 @@ function disconnect() {
   cam?.getTracks().forEach((t) => t.stop());
   pc = dc = mic = cam = camSender = null;
   botAnalyser = micAnalyser = null;
+  pendingText = null;
   stopLoop();
+  stopTimer();
   $("preview").hidden = true;
   $("seeing").hidden = true;
   $("mic-btn").disabled = true;
-  userTurn = botBubble = null;
-  hideTyping();
+  userTurn = botMsg = null;
+  hideThinking();
   setConn("", "Offline");
-  setStage("offline");
+  setCall("offline");
   setCallButton("start");
+  if (wasLive && $("thread").children.length) note("Call ended");
 }
 
 // ================================================================ controls
@@ -501,47 +594,89 @@ function toggleMic() {
   if (!mic) return;
   const on = toggle($("mic-btn"));
   mic.getAudioTracks().forEach((t) => (t.enabled = on));
-  $("mic-btn").title = on ? "Mute microphone" : "Unmute microphone";
-  toast(on ? "Microphone on" : "Muted");
+  $("mic-btn").title = on ? "Mute (M)" : "Unmute (M)";
+  toast(on ? "Microphone on" : "Muted", on ? "mic" : "mic-off");
+}
+
+function submitText(text) {
+  text = text.trim();
+  if (!text) return;
+  userTurn = null;
+  userText(text, true);
+  userTurn = null; // typed messages are their own turn
+  botMsg = null;
+  showThinking();
+  if (pc && dc?.readyState === "open") sendText(text);
+  else { pendingText = text; connect(); }
+}
+
+function openDrawer(open) {
+  $("drawer").classList.toggle("open", open);
+  $("drawer").setAttribute("aria-hidden", !open);
+  $("scrim").hidden = !open;
 }
 
 $("connect").onclick = () => (pc ? disconnect() : connect());
 $("mic-btn").onclick = toggleMic;
 $("cam-btn").onclick = async () => {
   const on = toggle($("cam-btn"));
-  if (!pc) return;
+  if (!pc) { toast(on ? "Camera will turn on with the call" : "Camera off", on ? "video" : "video-off"); return; }
   try {
     if (on) await startCamera(); else await stopCamera();
     clientMessage("set-source", { source: "camera", enabled: on });
   } catch (e) {
     toggle($("cam-btn"));
-    toast(`Camera: ${e.message}`, true);
+    toast(`Camera: ${e.message}`, "alert", true);
   }
 };
 $("screen-btn").onclick = () => {
   const on = toggle($("screen-btn"));
   clientMessage("set-source", { source: "screen", enabled: on });
   if (!on) $("seeing").hidden = true;
-  toast(on ? "Pipecat can read your screen" : "Screen reading off");
+  toast(on ? "Pipecat can read your screen" : "Screen reading off", on ? "screen" : "screen-off");
 };
 $("profile").onchange = () => { showProfile(); clientMessage("switch-profile", { name: $("profile").value }); };
 $("thinker").onchange = () => clientMessage("set-thinker", { name: $("thinker").value });
-$("cancel").onclick = () => clientMessage("cancel-task", {});
+$("new-chat").onclick = newChat;
+$("open-settings").onclick = $("dock-settings").onclick = () => openDrawer(true);
+$("close-settings").onclick = $("scrim").onclick = () => openDrawer(false);
 
-document.querySelectorAll(".tab").forEach((tab, i) => {
-  tab.onclick = () => {
-    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
-    document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.dataset.view === tab.dataset.tab));
-    document.querySelector(".tab-ink").style.transform = `translateX(${i * 100}%)`;
-  };
-});
+const input = $("prompt-input");
+input.oninput = () => { $("prompt-send").disabled = !input.value.trim(); };
+$("prompt").onsubmit = (e) => {
+  e.preventDefault();
+  submitText(input.value);
+  input.value = "";
+  $("prompt-send").disabled = true;
+};
+$("prompt-voice").onclick = () => (pc ? toggleMic() : connect());
+document.querySelectorAll(".suggest").forEach((b) => { b.onclick = () => submitText(b.dataset.text); });
 
 document.addEventListener("keydown", (e) => {
-  if (e.target.closest("select, input, textarea") || e.metaKey || e.ctrlKey) return;
+  if (e.key === "Escape") { openDrawer(false); input.blur(); return; }
+  if (e.target.closest("select, input, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "m") toggleMic();
+  else if (e.key === "n") newChat();
+  else if (e.key === "/") { e.preventDefault(); input.focus(); }
+});
+
+// The mascot's eyes follow the pointer (only while it's on screen).
+let eyeRaf = 0;
+document.addEventListener("pointermove", (e) => {
+  if (eyeRaf || $("hero").classList.contains("gone")) return;
+  eyeRaf = requestAnimationFrame(() => {
+    eyeRaf = 0;
+    const r = $("mascot").getBoundingClientRect();
+    const dx = e.clientX - (r.left + r.width / 2);
+    const dy = e.clientY - (r.top + r.height * 0.6);
+    const d = Math.hypot(dx, dy) || 1;
+    const k = Math.min(1, d / 400);
+    $("mascot").style.setProperty("--ex", `${((dx / d) * 5 * k).toFixed(1)}px`);
+    $("mascot").style.setProperty("--ey", `${((dy / d) * 4 * k).toFixed(1)}px`);
+  });
 });
 
 const hideSplash = () => $("splash").classList.add("gone");
-setTimeout(hideSplash, 1500);
-loadConfig().catch((e) => toast(`Config: ${e.message}`, true)).finally(() => setTimeout(hideSplash, 250));
+setTimeout(hideSplash, 1400);
+loadConfig().catch((e) => toast(`Config: ${e.message}`, "alert", true)).finally(() => setTimeout(hideSplash, 300));
 fetch("/api/status").then((r) => r.json()).then((s) => s.memory && applyStatus(s)).catch(() => {});
