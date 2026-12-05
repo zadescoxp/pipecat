@@ -46,6 +46,10 @@ async def bot(runner_args: RunnerArguments) -> None:
 def main() -> None:
     logger.remove()
     logger.add(sys.stderr, level="DEBUG" if CFG["app"]["dev_mode"] else "INFO")
+    if CFG["screen"]["enabled"]:
+        from agentcall.vision.screen import request_permissions
+
+        logger.info(f"[screen] permissions: {request_permissions()}")
     models()  # load + warm everything before accepting calls
     from pipecat.runner.run import main as runner_main
 
