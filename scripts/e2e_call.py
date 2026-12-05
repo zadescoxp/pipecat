@@ -184,6 +184,9 @@ async def main():
     ap.add_argument("--url", default="http://localhost:7860")
     ap.add_argument("--no-bargein", action="store_true")
     ap.add_argument("--camera", action="store_true", help="send a fake camera and ask about it")
+    ap.add_argument(
+        "--task", action="store_true", help="delegate a task to the thinker, wait for its result"
+    )
     args = ap.parse_args()
 
     questions = [
@@ -193,6 +196,12 @@ async def main():
     ]
     long_q = "Tell me a long and detailed story about a dragon who learns to write software."
     barge = "Sorry, stop. Just tell me a quick joke instead."
+
+    if args.task:
+        questions = [
+            "Please look at the file mlx worker dot py in this project and tell me what it does.",
+            "__WAIT_RESULT__",
+        ]
 
     mic = FakeMic()
     rec = Recorder()
@@ -229,6 +238,16 @@ async def main():
 
     results = []
     for q in questions:
+        if q == "__WAIT_RESULT__":
+            t0 = time.time()
+            print("  (waiting for the thinker's spoken result)")
+            first = await wait_for(lambda t=t0: rec.first_loud_after(t), 90)
+            if first:
+                print(f"  task result spoken {first - t0:.1f}s after the acknowledgement ended")
+                await wait_for(lambda f=first: rec.silent_after(f), 30)
+            else:
+                print("  task result NOT spoken")
+            continue
         if q == "__SWAP__":
             cam.image = scene("BANANA", "gold")
             print("  (camera scene changed)")
@@ -243,7 +262,7 @@ async def main():
         await wait_for(lambda f=first or end: rec.silent_after(f), 20)
         await asyncio.sleep(0.8)
 
-    if not args.no_bargein and not args.camera:
+    if not args.no_bargein and not args.camera and not args.task:
         dur = mic.say(tts_say(long_q))
         end = await wait_for(lambda: mic.speech_end_at, dur + 5)
         first = await wait_for(lambda e=end: rec.first_loud_after(e), 10)
