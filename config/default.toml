@@ -56,7 +56,15 @@ speed = 1.0
 
 [memory]
 warn_free_gb = 1.5
+critical_free_gb = 0.8          # below this, unload the idle local thinker model
+thinker_min_free_gb = 4.0       # refuse a local thinker task with less free (unless loaded)
 wire_models = true              # pin realtime model weights in RAM (no compression/paging)
+
+[power]
+adaptive = true                 # slow vision sampling on battery / under thermal pressure
+battery_slowdown = 2.0          # camera + screen sampled 2x less often on battery
+thermal_slowdown = 4.0          # ... 4x less often when macOS reports serious/critical heat
+check_interval_secs = 5.0       # memory / power check + UI status update
 
 # ---- Thinker (background agent) ----
 [thinker]
