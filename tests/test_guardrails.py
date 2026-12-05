@@ -93,7 +93,7 @@ def test_ui_routes():
     install(app, {"profiles": {"general": {}}, "thinkers": {"local": {"api_key": "x"}}})
     c = TestClient(app)
     assert c.get("/", follow_redirects=False).headers["location"] == "/ui/"
-    assert "agentcall" in c.get("/ui/").text
+    assert "Pipecat · Call" in c.get("/ui/").text
     assert c.get("/ui/app.js").status_code == 200
     assert c.get("/api/config").json()["thinkers"]["local"]["api_key"] == "***"
     assert c.get("/api/status").json() == {"type": "status", "call": "idle"}
@@ -102,3 +102,25 @@ def test_ui_routes():
         assert c.get("/api/status").json()["profile"] == "trading"
     finally:
         LATEST_STATUS.clear()
+
+
+def test_vision_words_and_spoken_part():
+    from agentcall.talker.extras import SAYS_MARK, spoken_part, wants_vision
+
+    assert wants_vision("Can you see me right now?")
+    assert wants_vision("What am I holding?")
+    assert not wants_vision("Fix the bug in utils.py")
+    assert spoken_part(f"[screen] app: Claude Code\n{SAYS_MARK}fix it") == "fix it"
+    assert spoken_part("just words") == "just words"
+
+
+def test_take_latest_resends_unchanged_frame():
+    from PIL import Image
+
+    from agentcall.vision.frame_buffer import FrameBuffer
+
+    fb = FrameBuffer(max_edge=64, change_threshold=6, color_threshold=12, max_age=5)
+    fb.add("camera", Image.new("RGB", (64, 48), "red"))
+    assert fb.take_if_changed("camera") is not None
+    assert fb.take_if_changed("camera") is None  # unchanged: not sent twice
+    assert fb.take_latest("camera") is not None  # unless the user asks about it
