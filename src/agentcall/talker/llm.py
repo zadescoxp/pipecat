@@ -29,6 +29,7 @@ from loguru import logger
 from mlx_vlm import load as load_vlm
 from mlx_vlm.generate import PromptCacheState, stream_generate
 from pipecat.frames.frames import (
+    BotStoppedSpeakingFrame,
     ErrorFrame,
     Frame,
     LLMContextFrame,
@@ -43,13 +44,20 @@ from pipecat.services.llm_service import LLMService
 
 from agentcall.agents.toolcalls import ToolCall, parse_tool_calls
 from agentcall.mlx_worker import run_mlx, run_mlx_sync
-from agentcall.talker.extras import IMAGE_MARK, TurnExtrasProvider
+from agentcall.talker.extras import (
+    IMAGE_MARK,
+    SAYS_MARK,
+    TurnExtrasProvider,
+    spoken_part,
+    wants_vision,
+)
 
 # Markdown markers and emoji/pictographs: nothing the TTS should try to pronounce.
 _MARKDOWN = re.compile(r"[*#`_]+|[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]+")
 _SENTINEL = object()
 _TOOL_TAG = "<tool_call>"
 CONTEXT_MESSAGES = 6  # recent messages handed to the thinker as context
+VISION_HISTORY = 6  # recent messages in a camera-frame turn
 PRIME_DELAY_AFTER_SWITCH = 3.0  # seconds; let the "Switched to ..." reply be spoken first
 
 
@@ -95,10 +103,10 @@ class TalkerModel:
         self._banned = [] if enable_thinking else self._single_token_ids("<think>", "</think>")
         logger.info(f"Talker {repo} loaded in {time.perf_counter() - t:.1f}s")
 
-    def format_prompt(self, messages: list[dict[str, str]]) -> str:
+    def format_prompt(self, messages: list[dict[str, Any]], *, use_tools: bool = True) -> str:
         tok = getattr(self.processor, "tokenizer", self.processor)
         template_owner = self.processor if hasattr(self.processor, "apply_chat_template") else tok
-        kw: dict[str, Any] = {"tools": self.tools} if self.tools else {}
+        kw: dict[str, Any] = {"tools": self.tools} if self.tools and use_tools else {}
         return template_owner.apply_chat_template(
             messages,
             tokenize=False,
@@ -276,6 +284,42 @@ class IncrementalPrompt:
             return False
         return True
 
+    def catch_up(self, messages: list[dict[str, str]], reply: str) -> bool:
+        """Put a finished turn the cache never saw (a camera-frame turn) into the cache.
+
+        Prefills the turn's text prompt plus the reply and forces the end-of-turn token,
+        so the cache ends exactly as if the turn had been generated on the text path
+        and the next turn is incremental again. Runs while nobody is speaking.
+        """
+        probe = "\u2063PROBE\u2063"
+        full = self._talker.format_prompt(
+            [*messages, {"role": "assistant", "content": reply}, {"role": "user", "content": probe}]
+        )
+        j = full.rfind(reply)
+        end_ids = self._talker.encode(full[j + len(reply) :]) if j >= 0 and reply else []
+        if not end_ids:
+            return False
+        forced = end_ids[0]
+
+        def force(_tokens: Any, logits: Any) -> Any:
+            import mlx.core as mx
+
+            mask = mx.full(logits.shape, -mx.inf, dtype=logits.dtype)
+            mask[..., forced] = 0
+            return logits + mask
+
+        prompt, _ = self.build(messages)
+        for _ in self._talker.stream(
+            prompt + reply,
+            max_tokens=1,
+            temperature=0.0,
+            cache=self.cache,
+            logits_processors=[force],
+        ):
+            pass
+        self.commit(messages, reply)
+        return True
+
     def commit(self, messages: list[dict[str, str]], reply: str) -> None:
         """Record a finished turn: the messages that were prompted and the raw reply."""
         self._last_msgs = [dict(m) for m in messages]
@@ -359,6 +403,7 @@ class MLXTalkerService(LLMService):
         prompt_cache: bool = True,
         providers: list[TurnExtrasProvider] | None = None,
         tool_handler: TalkerToolHandler | None = None,
+        vision_prompt: str | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -366,8 +411,9 @@ class MLXTalkerService(LLMService):
         self._pending: set[asyncio.Task] = set()
         self._prime_task: asyncio.Future | None = None
         self._prime_started = False
+        self._catchup: tuple[list[dict[str, Any]], str] | None = None
         self._providers = providers or []
-        self._live_image_content: str | None = None  # user message whose image is cached
+        self._vision_prompt = vision_prompt or system_prompt
         self._talker = model
         self._system_prompt = system_prompt
         self._max_tokens = max_tokens
@@ -396,20 +442,24 @@ class MLXTalkerService(LLMService):
         self._schedule_prime(PRIME_DELAY_AFTER_SWITCH)
 
     def _schedule_prime(self, delay: float) -> None:
+        self._schedule_cache_job(delay, "primed", lambda: self._prompter.prime(self._system_prompt))
+
+    def _schedule_cache_job(self, delay: float, label: str, job: Any) -> None:
+        """Background work on the prompt cache; a turn waits for it or skips it."""
         if not self._use_cache:
             return
         if self._prime_task is not None and not self._prime_task.done():
             self._prime_task.cancel()
         self._prime_started = False
-        self._prime_task = asyncio.ensure_future(self._prime(delay))
+        self._prime_task = asyncio.ensure_future(self._cache_job(delay, label, job))
 
-    async def _prime(self, delay: float) -> None:
+    async def _cache_job(self, delay: float, label: str, job: Any) -> None:
         if delay > 0:
             await asyncio.sleep(delay)
         self._prime_started = True
         t = time.perf_counter()
-        ok = await asyncio.shield(run_mlx(self._prompter.prime, self._system_prompt))
-        logger.debug(f"Talker prompt primed={ok} in {1000 * (time.perf_counter() - t):.0f} ms")
+        ok = await asyncio.shield(run_mlx(job))
+        logger.debug(f"Talker prompt {label}={ok} in {1000 * (time.perf_counter() - t):.0f} ms")
 
     async def _settle_prime(self) -> None:
         """A turn must not race the prime (both replace the prompt cache): skip a prime
@@ -424,30 +474,59 @@ class MLXTalkerService(LLMService):
             await task
 
     def _build_messages(self, context: LLMContext) -> list[dict[str, Any]]:
-        msgs = build_messages(context.get_messages(), self._system_prompt, self._history_messages)
-        out: list[dict[str, Any]] = []
-        for m in msgs:
-            if m["role"] == "user" and m["content"] == self._live_image_content:
-                text = m["content"].replace(IMAGE_MARK, "", 1)
-                out.append(
-                    {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": text}]}
-                )
-            else:
-                out.append(m)
-        return out
+        # Earlier camera frames stay in history as a "[camera frame]" text note.
+        return build_messages(context.get_messages(), self._system_prompt, self._history_messages)
+
+    def _vision_messages(self, context: LLMContext) -> list[dict[str, Any]]:
+        """A compact prompt for a turn that carries a camera frame.
+
+        The model library can only reuse the prompt cache when everything after the
+        cached prefix is text, so a turn with a new image is always processed in full.
+        Keeping that prompt small (short rules + recent history, no tool schemas) cuts
+        it from ~1.9 s to ~0.5 s; the main text cache is left untouched.
+        """
+        msgs = build_messages(context.get_messages(), self._vision_prompt, VISION_HISTORY)
+        # Only what was said: screen text would add hundreds of tokens to a prompt that
+        # can't be cached.
+        for m in msgs[1:]:
+            if m["role"] == "user" and isinstance(m["content"], str):
+                m["content"] = spoken_part(m["content"])
+        msgs[-1] = {
+            "role": "user",
+            "content": [{"type": "image"}, {"type": "text", "text": msgs[-1]["content"]}],
+        }
+        return msgs
 
     def _collect_extras(self, context: LLMContext) -> tuple[Any, list]:
         """Ask providers for this turn's extras and annotate the last user message."""
         image, texts, used = None, [], []
+        spoken = self._last_user_text(context)
         for p in self._providers:
             ex = p.take()
             if ex is None:
                 continue
             used.append(p)
             if ex.image is not None and image is None:
-                image = ex.image
+                if wants_vision(spoken):
+                    image = ex.image
+                else:
+                    # Not about what the camera sees: keep the fast cached text path and
+                    # leave the frame unsent for a later turn that needs it.
+                    p.undo()
+                    if not ex.text:
+                        used.pop()
             if ex.text:
                 texts.append(ex.text)
+        if image is None and wants_vision(spoken):
+            # A question about the camera with an unchanged scene: older frames are only
+            # text notes in history, so show the current frame again.
+            for p in self._providers:
+                ex = p.take_latest() if hasattr(p, "take_latest") else None
+                if ex is not None and ex.image is not None:
+                    image = ex.image
+                    if p not in used:
+                        used.append(p)
+                    break
         if image is None and not texts:
             return None, used
         last_user = next(
@@ -464,7 +543,7 @@ class MLXTalkerService(LLMService):
             return None, []
         prefix = IMAGE_MARK if image is not None else ""
         if texts:
-            prefix += "\n".join(texts) + "\n[user says] "
+            prefix += "\n".join(texts) + "\n" + SAYS_MARK
         if not last_user["content"].startswith(prefix):
             last_user["content"] = prefix + last_user["content"]
         return image, used
@@ -474,6 +553,12 @@ class MLXTalkerService(LLMService):
         if isinstance(frame, LLMContextFrame):
             await self._generate(frame.context)
         else:
+            if isinstance(frame, BotStoppedSpeakingFrame) and self._catchup is not None:
+                msgs, reply = self._catchup
+                self._catchup = None
+                self._schedule_cache_job(
+                    0.0, "caught up", lambda: self._prompter.catch_up(msgs, reply)
+                )
             await self.push_frame(frame, direction)
 
     async def _say_fixed(self, text: str) -> None:
@@ -490,7 +575,7 @@ class MLXTalkerService(LLMService):
     def _last_user_text(self, context: LLMContext) -> str:
         for m in reversed(context.get_messages()):
             if isinstance(m, dict) and m.get("role") == "user":
-                return _text_of(m.get("content"))
+                return spoken_part(_text_of(m.get("content")))
         return ""
 
     def _task_context(self, messages: list[dict[str, Any]]) -> str:
@@ -524,13 +609,15 @@ class MLXTalkerService(LLMService):
 
     @staticmethod
     def _last_user_text_from(messages: list[dict[str, Any]]) -> str:
+        """What the user actually said last (without screen/camera context)."""
         for m in reversed(messages):
             if m["role"] == "user":
-                return _text_of(m["content"]).replace(IMAGE_MARK, "")
+                return spoken_part(_text_of(m["content"]))
         return ""
 
     async def _generate(self, context: LLMContext) -> None:
         await self._settle_prime()
+        self._catchup = None
         if self._tools is not None:
             # Yes/no for a pending write action, "cancel that", "switch to X mode".
             fixed = await self._tools.intercept(self._last_user_text(context))
@@ -538,29 +625,23 @@ class MLXTalkerService(LLMService):
                 await self._say_fixed(fixed)
                 return
         image, used_providers = self._collect_extras(context)
-        prev_live = self._live_image_content
-        if image is not None:
-            # This turn's user message becomes the one live image; older ones are text.
-            plain = build_messages(
-                context.get_messages(), self._system_prompt, self._history_messages
-            )
-            self._live_image_content = next(
-                (m["content"] for m in reversed(plain) if m["role"] == "user"), None
-            )
         messages = self._build_messages(context)
         if len(messages) < 2:
             return
-        if self._use_cache and image is None:
+        use_cache = self._use_cache and image is None
+        if use_cache:
             prompt, incremental = self._prompter.build(messages)
-        else:  # image turns are a full render: one image, older ones as text notes
-            prompt, incremental = self._talker.format_prompt(messages), False
+        else:  # camera-frame turn: compact prompt, main cache untouched
+            vmsgs = self._vision_messages(context) if image is not None else messages
+            prompt = self._talker.format_prompt(vmsgs, use_tools=image is None)
+            incremental = False
         raw_reply: list[str] = []
         pushed = 0  # chars of the raw reply already sent to TTS
         in_tool = False
         spoke = False
         ended = False
         from_task = self._last_user_text(context).lstrip().startswith(("[task", "[tool result]"))
-        snap = self._prompter.snapshot() if self._use_cache else None
+        snap = self._prompter.snapshot() if use_cache else None
 
         await self.push_frame(LLMFullResponseStartFrame())
         await self.start_processing_metrics()
@@ -578,7 +659,7 @@ class MLXTalkerService(LLMService):
                 prompt,
                 max_tokens=self._max_tokens,
                 temperature=self._temperature,
-                cache=self._prompter.cache if self._use_cache else None,
+                cache=self._prompter.cache if use_cache else None,
                 image=[image] if image is not None else None,
             )
             while True:
@@ -616,8 +697,10 @@ class MLXTalkerService(LLMService):
                     ended = True
             finished = True
             raw = "".join(raw_reply).strip()
-            if self._use_cache:
+            if use_cache:
                 self._prompter.commit(messages, raw)
+            elif image is not None and self._use_cache and raw:
+                self._catchup = (messages, raw)  # added to the text cache once idle
             calls = parse_tool_calls(raw) if in_tool and self._tools is not None else []
             if calls and from_task:
                 # A task result must be summarized, never turned into another task.
@@ -645,9 +728,9 @@ class MLXTalkerService(LLMService):
                 # reply. Whatever the context records next (a merged user message, a
                 # partly spoken reply) is appended incrementally on the next turn.
                 await asyncio.shield(run_mlx(gen.close))
-                ok = await asyncio.shield(run_mlx(self._prompter.restore, snap))
-                logger.debug(f"Talker cache restored after cancel: {ok}")
-                self._live_image_content = prev_live
+                if use_cache:
+                    ok = await asyncio.shield(run_mlx(self._prompter.restore, snap))
+                    logger.debug(f"Talker cache restored after cancel: {ok}")
                 for p in used_providers:
                     p.undo()
             await self.stop_ttfb_metrics()
