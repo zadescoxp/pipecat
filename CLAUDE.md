@@ -43,7 +43,7 @@ Camera ──► 1fps sampler + change detect ─────┘        │   �
 | Transport | Pipecat **SmallWebRTC** | Peer-to-peer, runs on localhost, no servers |
 | VAD | **Silero VAD** | Detects speech start/stop |
 | Turn detection | Pipecat **Smart Turn** model | Use instead of a fixed silence timeout |
-| STT | **parakeet-mlx** `parakeet-tdt-0.6b-v3` | Phase 1 transcribes each VAD segment (~110–270 ms, runs in parallel with Smart Turn). Streaming partials still to do |
+| STT | **parakeet-mlx** `parakeet-tdt-0.6b-v3` | Transcribes each VAD segment (~110–450 ms, overlaps Smart Turn). Parakeet streaming mode was measured and is *not* faster (final step ~340 ms) and is less accurate, so segment mode stays |
 | Talker LLM/VLM | **Qwen3.5-2B** 4-bit via **MLX** (`mlx-vlm`), `mlx-community/Qwen3.5-2B-MLX-4bit` | Chosen Dec 2026 by benchmark: 1.7 GB, ~83 tok/s, ~60 ms warm TTFT on M4 Air. Qwen3.5-4B (3.0 GB, ~35 tok/s) is the quality option; Gemma 4 E4B (5.2 GB) is over budget |
 | Screen understanding | **Apple Vision OCR** + Accessibility API text | Do NOT send screenshots of code to the small VLM; send text |
 | Camera understanding | Low-res frames into the talker VLM | ~512px, latest frame only |
@@ -284,7 +284,7 @@ uv run ruff check . && uv run ruff format .
 ## Implementation notes (learned in Phase 1)
 
 - All MLX calls run on one dedicated thread (`mlx_worker.py`). The talker submits one token step per job so TTS can slot in between tokens.
-- **Prompt cache:** Qwen3.5 is a hybrid model (linear-attention layers) whose cache can't be trimmed, and its chat template renders the latest reply differently from older ones. `IncrementalPrompt` in `talker/llm.py` builds each prompt by appending to the exact cached text, so only the new user turn is prefilled. A cancelled turn is undone from a snapshot; a barge-in during a reply rebuilds the cache in the background while the user talks.
+- **Prompt cache:** Qwen3.5 is a hybrid model (linear-attention layers) whose cache can't be trimmed, and its chat template renders the latest reply differently from older ones. `IncrementalPrompt` in `talker/llm.py` builds each prompt by appending to the exact cached text, so only the new user turn is prefilled. A cancelled turn (barge-in) is undone from a cheap snapshot, so the cache again ends at the last finished reply; whatever the context records next (merged user text, a partly spoken reply) is appended incrementally.
 - History is trimmed in blocks (not one message per turn) to keep the cached prefix stable.
 - Realtime weights are wired in RAM (`memory.wire_models`), otherwise macOS compresses them while the call is idle and the next turn is slow.
 - Latency per turn is printed as `[latency]` and appended to `logs/latency.jsonl`.
