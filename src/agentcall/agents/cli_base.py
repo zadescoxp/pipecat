@@ -30,7 +30,9 @@ VOICE_NOTE = (
     "You were handed this task by a voice assistant on a live call. Start your final "
     "answer with ONE short plain sentence that summarizes the outcome (it is read "
     "aloud), then give the details. The task came from speech recognition, so file and "
-    "symbol names may be misheard: look for the closest match before giving up."
+    "symbol names may be misheard: look for the closest match before giving up. The "
+    "task wording comes from a small model; if it disagrees with the user's own words, "
+    "do what the user said."
 )
 
 
