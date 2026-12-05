@@ -112,6 +112,15 @@ class ScreenProvider:
                     logger.debug(f"[screen] snapshot failed: {e}")
             await asyncio.sleep(self._interval)
 
+    @property
+    def latest(self) -> ScreenSnapshot | None:
+        return self._latest if self.enabled else None
+
+    def grounding(self, max_chars: int = 3000) -> str:
+        """The latest full snapshot, for the thinker's task context."""
+        snap = self.latest
+        return format_snapshot(snap, max_chars, None) if snap is not None else ""
+
     # --- TurnExtrasProvider --------------------------------------------------
     def take(self) -> TurnExtras | None:
         snap = self._latest
