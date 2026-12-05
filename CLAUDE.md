@@ -335,6 +335,13 @@ uv run ruff check . && uv run ruff format .
 - Chat history lives in the browser (localStorage `pipecat.chats.v1`). Opening a past chat sends `load-chat` with its user/assistant text, which replaces the LLM context and re-primes the cache, so the conversation continues. `new-chat` does the same with an empty list. Typed messages use RTVI `send-text`.
 - Phones get a Voice/Chat view switch instead of stacking both panels.
 
+## Implementation notes (talker grounding)
+
+- The 2B talker makes things up (claims tools it doesn't have, "sees" apps not on screen) and rewrites requests toward the screen topic ("dfs" became "dot product" / a Bitcoin script). Mitigations: a `Facts:` block in the system prompt (model name, connected MCP servers, whether a background agent exists), grounding rules in `prompts.py`, `temperature = 0.4`.
+- The thinker always gets the user's own words, which win over the talker's wording. If the talker's instruction shares no real word with them, the user's words become the instruction (`grounded_instruction`). A reply that promises work ("I'll write…") without a tool call delegates the user's words anyway (`promises_work`).
+- Task results that open with a spoken summary are spoken as is (`spoken_summary`), and the full result goes into the context without a talker turn.
+- Qwen3.5-4B answers all the failed cases correctly but costs ~+350 ms per reply (live: 1.14–1.38 s vs 0.73–1.0 s). Swap `[talker] model` to trade latency for quality.
+
 ## Known risks / gotchas
 
 - **Thermals:** the Air has no fan and slows down under long sustained load. Keep the talker small, unload the thinker when idle, and test 20+ minute calls.
