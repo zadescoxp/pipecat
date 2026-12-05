@@ -60,6 +60,7 @@ class CallHooks:
     inject_result: Callable[[str], Awaitable[None]]  # add to context + let the talker speak
     to_ui: Callable[[dict], Awaitable[None]]  # full event to the client UI
     can_speak: Callable[[], bool]  # neither user nor bot is speaking
+    add_context: Callable[[str], Awaitable[None]] | None = None  # record without replying
 
 
 class TaskManager:
@@ -126,7 +127,9 @@ class TaskManager:
                 await self._maybe_progress(info)
             elif ev.kind == "result":
                 info.done = True
-                await self._deliver(info, f"[task result] {_clip(ev.text)}")
+                await self._deliver(
+                    info, f"[task result] {_clip(ev.text)}", spoken_summary(ev.text)
+                )
             elif ev.kind == "error" and ev.text != "cancelled":
                 info.done = True
                 if await self._retry_elsewhere(info, ev.text):
@@ -161,7 +164,7 @@ class TaskManager:
         info.last_spoken = now
         await h.say("Still working on that.")
 
-    async def _deliver(self, info: TaskInfo, text: str) -> None:
+    async def _deliver(self, info: TaskInfo, text: str, spoken: str | None = None) -> None:
         h = self.hooks
         if h is None:
             return
@@ -171,7 +174,14 @@ class TaskManager:
                 break
             await asyncio.sleep(0.1)
         took = time.time() - info.started
-        await h.inject_result(f"{text}\n(task: {info.instruction}; took {took:.0f}s)")
+        full = f"{text}\n(task: {info.instruction}; took {took:.0f}s)"
+        if spoken and h.add_context is not None:
+            # The agent wrote its own spoken summary: say it as is (the small talker
+            # tends to garble long results), and keep the full result in the context.
+            await h.add_context(full)
+            await h.say(spoken)
+        else:
+            await h.inject_result(full)
 
     async def _ui(self, ev: AgentEvent, info: TaskInfo) -> None:
         row = {
@@ -192,6 +202,22 @@ class TaskManager:
                 await self.hooks.to_ui(row)
             except Exception as e:  # noqa: BLE001
                 logger.debug(f"task UI update failed: {e}")
+
+
+_MD = re.compile(r"[*_`#>]+")
+
+
+def spoken_summary(text: str, max_chars: int = 260) -> str | None:
+    """The agent's opening summary sentence, cleaned up for speech (None if unusable)."""
+    for line in (text or "").splitlines():
+        line = _MD.sub("", line).strip().lstrip("-• ").strip()
+        if not line or line.endswith(":") or len(line.split()) < 4:
+            continue
+        if len(line) > max_chars:
+            cut = max(line.rfind(". ", 0, max_chars), line.rfind("? ", 0, max_chars))
+            line = line[: cut + 1] if cut > 40 else line[:max_chars].rsplit(" ", 1)[0] + "."
+        return line
+    return None
 
 
 def _clip(text: str) -> str:
