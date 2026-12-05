@@ -294,7 +294,9 @@ class MLXTalkerService(LLMService):
             for p in used:
                 p.undo()
             return None, []
-        prefix = (IMAGE_MARK if image is not None else "") + "".join(t + "\n" for t in texts)
+        prefix = IMAGE_MARK if image is not None else ""
+        if texts:
+            prefix += "\n".join(texts) + "\n[user says] "
         if not last_user["content"].startswith(prefix):
             last_user["content"] = prefix + last_user["content"]
         return image, used
