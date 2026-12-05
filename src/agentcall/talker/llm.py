@@ -48,6 +48,7 @@ from agentcall.talker.extras import (
     IMAGE_MARK,
     SAYS_MARK,
     TurnExtrasProvider,
+    promises_work,
     spoken_part,
     wants_vision,
 )
@@ -64,6 +65,8 @@ PRIME_DELAY_AFTER_SWITCH = 3.0  # seconds; let the "Switched to ..." reply be sp
 class TalkerToolHandler(Protocol):
     """What the talker's tools do (implemented by agents.bridge.CallController)."""
 
+    @property
+    def has_manager(self) -> bool: ...
     async def intercept(self, user_text: str) -> str | None: ...
     async def delegate(self, instruction: str, context: str, user_text: str = "") -> None: ...
     async def cancel(self) -> bool: ...
@@ -717,6 +720,20 @@ class MLXTalkerService(LLMService):
             elif calls:
                 logger.info(f"Talker tool calls: {[(c.name, c.arguments) for c in calls]}")
                 await self._handle_tool_calls(calls, messages)
+            elif (
+                not from_task
+                and image is None
+                and self._tools is not None
+                and getattr(self._tools, "has_manager", False)
+                and promises_work(raw)
+            ):
+                # It said it would do the work but wrote no tool call: hand the
+                # user's own words to the background agent, as promised.
+                said = self._last_user_text_from(messages)
+                logger.info(f"Talker promised work without a tool call; delegating {said!r}")
+                await self._handle_tool_calls(
+                    [ToolCall("delegate_task", {"instruction": said})], messages
+                )
             logger.debug(
                 f"Talker done: {n_tokens} tok in {1000 * (time.perf_counter() - t0):.0f} ms: "
                 f"{raw[:300]!r}"
