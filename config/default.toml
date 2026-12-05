@@ -2,6 +2,7 @@
 # Override per machine with config/local.toml (git-ignored) or AGENTCALL_CONFIG=path.
 
 [app]
+profile = "general"             # task profile at call start (see [profiles.*])
 host = "localhost"
 port = 7860
 dev_mode = true                 # print per-turn latency breakdown
@@ -90,3 +91,53 @@ resume = true
 [thinkers.gemini_cli]           # gemini -p --output-format stream-json
 model = ""
 approval_mode = "default"       # default refuses edits headless; auto_edit allows them
+
+# ---- Task profiles: switch by voice ("switch to trading mode") ----
+[profiles.general]
+description = "everyday assistant"
+vision = "both"                 # screen | camera | both | none
+answer_format = "freeform"
+
+[profiles.coding]
+description = "help with the code on screen"
+vision = "screen"
+tools = ["filesystem", "git"]   # MCP servers the thinker may use ([] = all configured)
+thinker = "local"               # "claude_code" for multi-file work (needs `claude` logged in)
+answer_format = "task_report"
+match_apps = ["Code", "Cursor", "Xcode", "Zed", "PyCharm", "Terminal", "iTerm2", "Ghostty"]
+prompt = """The user is coding. Use the screen text for context (file, function, error). \
+Hand code reading, edits and test runs to the background agent."""
+
+[profiles.trading]
+description = "chart and order-flow analysis, read-only"
+vision = "screen"
+tools = ["order-flow", "market-data"]
+thinker = "local"               # "openrouter" only if local quality isn't enough
+answer_format = "analysis"
+match_apps = ["TradingView", "Bookmap", "Sierra Chart", "NinjaTrader", "ATAS"]
+prompt = """The user is looking at a market chart. Take the symbol and timeframe from the \
+screen text. If the price zone they mean is unclear, ask one short question such as \
+"which range, roughly?". Never state exact prices from the screen as fact. This is \
+analysis for the user to decide on: never suggest placing orders."""
+thinker_rules = """Read-only analysis for the user to decide on; no order execution. \
+Exact prices, volumes and levels only from tool data, never from the screen text; if a \
+value only comes from the screen, say it may be approximate."""
+
+# ---- MCP servers (tools). Uncomment / add your own. ----
+# access = "read" | "write": write tools always need a spoken "yes" for that action.
+# used_by = ["thinker"] | ["talker"] | ["both"]: talker tools must answer in < ~1 s.
+#
+# [[mcp_servers]]
+# name = "order-flow"
+# command = "/path/to/your/order-flow-server"
+# args = []
+# access = "read"
+# used_by = ["thinker"]
+#
+# [[mcp_servers]]
+# name = "notes"                # example server in this repo
+# command = "uv"
+# args = ["run", "python", "examples/mcp/notes_server.py"]
+# env = { NOTES_FILE = "logs/notes.json" }
+# access = "write"
+# used_by = ["both"]
