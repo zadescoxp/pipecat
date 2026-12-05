@@ -141,22 +141,6 @@ class IncrementalPrompt:
         self._last_msgs = [dict(m) for m in messages]
         self._last_reply = reply
 
-    def prewarm_after_interrupt(self, messages: list[dict[str, str]], partial: str) -> None:
-        """Rebuild the cache for an interrupted turn (runs on the MLX thread).
-
-        Prefills the interrupted turn's prompt plus what the talker had generated so
-        far, so the user's next turn after a barge-in is incremental, not cold.
-        """
-        self.reset()
-        cache = PromptCacheState()
-        prompt = self._talker.format_prompt(messages) + partial
-        out = [
-            r.text or ""
-            for r in self._talker.stream(prompt, max_tokens=1, temperature=0.0, cache=cache)
-        ]
-        self.cache = cache
-        self.commit(messages, (partial + "".join(out)).strip())
-
     def snapshot(self) -> list[tuple[str, Any]] | None:
         """Cheap snapshot of the cache before a turn, so a cancelled turn can be undone.
 
@@ -206,10 +190,8 @@ class IncrementalPrompt:
         n = len(last)
         if len(messages) <= n + 1 or messages[:n] != last:
             return None  # history was trimmed or changed
-        if messages[n]["role"] != "assistant" or any(
-            m["role"] != "user" for m in messages[n + 1 :]
-        ):
-            return None
+        if messages[n]["role"] != "assistant":
+            return None  # the cached reply must be followed by whatever came next
         subst = [*messages[:n], {"role": "assistant", "content": reply}, *messages[n + 1 :]]
         full = self._talker.format_prompt(subst)
         j = full.rfind(reply)
@@ -245,7 +227,6 @@ class MLXTalkerService(LLMService):
         self._history_messages = history_turns * 2
         self._use_cache = prompt_cache
         self._prompter = IncrementalPrompt(model)
-        self._prewarm: asyncio.Task | None = None
 
     def can_generate_metrics(self) -> bool:
         return True
@@ -264,15 +245,12 @@ class MLXTalkerService(LLMService):
         messages = self._build_messages(context)
         if len(messages) < 2:
             return
-        if self._prewarm is not None:
-            await asyncio.shield(self._prewarm)  # same MLX thread; just keep ordering
-            self._prewarm = None
         if self._use_cache:
             prompt, incremental = self._prompter.build(messages)
         else:
             prompt, incremental = self._talker.format_prompt(messages), False
         raw_reply: list[str] = []
-        snap = self._prompter.snapshot() if self._use_cache and incremental else None
+        snap = self._prompter.snapshot() if self._use_cache else None
 
         await self.push_frame(LLMFullResponseStartFrame())
         await self.start_processing_metrics()
@@ -324,22 +302,13 @@ class MLXTalkerService(LLMService):
             await self.push_error(ErrorFrame(error=f"Talker error: {e}"))
         finally:
             if gen is not None and not finished:
-                # Stop the abandoned generation on the MLX thread. The cache may now
-                # hold tokens that aren't in the history: if nothing was said yet, undo
-                # the turn from the snapshot; if a partial reply was spoken, rebuild the
-                # cache with it in the background while the user is still talking.
+                # Stop the abandoned generation on the MLX thread, then undo the turn
+                # from the snapshot so the cache again ends at the last finished
+                # reply. Whatever the context records next (a merged user message, a
+                # partly spoken reply) is appended incrementally on the next turn.
                 await asyncio.shield(run_mlx(gen.close))
-                if not raw_reply and snap is not None:
-                    ok = await asyncio.shield(run_mlx(self._prompter.restore, snap))
-                    logger.debug(f"Talker cache restored after cancel: {ok}")
-                else:
-                    self._prompter.reset()
-                if cancelled and self._use_cache and raw_reply:
-                    self._prewarm = asyncio.create_task(
-                        run_mlx(
-                            self._prompter.prewarm_after_interrupt, messages, "".join(raw_reply)
-                        )
-                    )
+                ok = await asyncio.shield(run_mlx(self._prompter.restore, snap))
+                logger.debug(f"Talker cache restored after cancel: {ok}")
             await self.stop_ttfb_metrics()
             await self.stop_processing_metrics()
             if not cancelled:
