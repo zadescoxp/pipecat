@@ -289,6 +289,16 @@ uv run ruff check . && uv run ruff format .
 - Realtime weights are wired in RAM (`memory.wire_models`), otherwise macOS compresses them while the call is idle and the next turn is slow.
 - Latency per turn is printed as `[latency]` and appended to `logs/latency.jsonl`.
 
+## Implementation notes (Phase 4: thinker)
+
+- The talker's tool schemas (`talker/tools.py`) go into every prompt, so they stay in the cached prefix. At call start `IncrementalPrompt.prime` prefills the system prompt and *forces* the next token to be the start of the user turn, so the first turn only prefills its own tokens (first-turn TTFT ~1.3 s → ~60 ms).
+- Few-shot examples must use the model's native tool-call format (Qwen3.5: `<tool_call><function=…><parameter=…>`); with a call-style example the model copied it literally. The parser (`agents/toolcalls.py`) accepts XML, JSON and call style anyway.
+- Everything from `<tool_call>` on is held back from TTS, and the spoken reply is ended right there, so the acknowledgement is spoken without waiting for the call to finish. If the model wrote nothing before the call, "On it." is spoken.
+- Task results come back as a `[task result] …` user message (`LLMMessagesAppendFrame(run_llm=True)`), delivered only when nobody is speaking. Tool calls on that turn are ignored (otherwise the talker re-delegated the result).
+- "Cancel that" is matched with a regex on the transcript while a task runs, not left to the model.
+- Names come from speech recognition and get mangled ("mlxworker.py"): the thinker is told so, and `read_file` on a missing path suggests similar file names. With that, qwen2.5-coder:7b finds the right file and answers in ~5–9 s.
+- Thinker events go to the client as RTVI server messages (`type: "task"`) and to `logs/tasks.jsonl`.
+
 ## Known risks / gotchas
 
 - **Thermals:** the Air has no fan and slows down under long sustained load. Keep the talker small, unload the thinker when idle, and test 20+ minute calls.
