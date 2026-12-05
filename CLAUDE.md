@@ -273,7 +273,7 @@ Do these in order. Each phase must work end to end before the next one starts.
 
 ```bash
 uv sync                                   # install deps
-uv run python -m agentcall.main           # start the app, then open http://localhost:7860/client
+uv run python -m agentcall.main           # start the app, then open http://localhost:7860 (call UI)
 uv run python scripts/e2e_call.py         # automated call against the running app (latency + barge-in)
 uv run python scripts/bench.py --only audio            # per-stage STT/TTS timing
 uv run python scripts/bench.py --only talker --talker <repo>  # talker TTFT / tok/s
@@ -314,6 +314,14 @@ uv run ruff check . && uv run ruff format .
 - Profile switch: vision toggles, talker tools and the system prompt change; the prompt cache is reset and re-primed 3 s later so the "Switched to …" reply isn't queued behind the prime. A turn never races a prime (`_settle_prime`: skip one not yet started, else wait).
 - Profile suggestions come from the screen app name (exact) or a 5+ letter word in the window title (sites in a browser), once per profile per call.
 - `scripts/e2e_call.py --tools` with an MCP config (see `logs/e2e_tools.toml` pattern: the notes example server) checks write confirmation and a profile switch end to end.
+
+## Implementation notes (Phase 7: polish)
+
+- Call UI (`ui/static`, no build step) at `/ui/`, mounted on the Pipecat runner's FastAPI `app` before the runner adds its routes (the prebuilt client stays at `/client`). It talks SmallWebRTC directly: transceiver 0 = mic, 1 = camera (toggled with `replaceTrack`, no renegotiation), RTVI on a data channel, `client-ready` 2.4.0. Controls (profile, sources, agent, cancel) are RTVI `client-message`s handled in `pipeline.py`; transcript from `user-transcription` / `bot-tts-text`; tasks, latency and status are `server-message`s.
+- `/api/status` (latest call status) and `/api/config` (effective config, secrets redacted).
+- Memory guard (every 5 s): warn under `warn_free_gb`; under `critical_free_gb` with no task running, unload the idle Ollama model via its native API (`keep_alive: 0`). A local thinker task is refused with a spoken reason when less than `thinker_min_free_gb` is free and the model isn't already loaded. Seen live: with the 7B thinker loaded, free memory dropped to 0.33 GB; the guard unloaded it after the task and free memory went back to 8 GB.
+- Power: on battery, camera/screen sampling slows 2x; at serious/critical thermal state 4x (`NSProcessInfo.thermalState`). The voice loop is never throttled.
+- With thinking off, the talker bans `<think>`/`</think>` tokens: a stray `</think>` made the chat template re-render history differently and the next turn missed the prompt cache (2.0 s instead of 0.65 s).
 
 ## Known risks / gotchas
 
