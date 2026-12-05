@@ -11,6 +11,8 @@ See [CLAUDE.md](CLAUDE.md) for the full design.
 - Phase 3, screen: focused-window text via Accessibility (Vision OCR fallback).
 - Phase 4, thinker: the talker delegates real work to a background agent (Ollama by
   default), speaks progress and a short summary of the result, and "cancel that" stops it.
+- Phase 5, more thinkers: Claude Code (persistent headless session), Codex CLI, Gemini CLI
+  and OpenRouter, all optional. Say "ask Claude Code to …" to pick one for a task.
 
 ## Run
 
