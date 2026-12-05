@@ -114,23 +114,19 @@ button:disabled { cursor: default; }
 
 /* ------------------------------------------------------------------ cat */
 .cat { position: relative; width: min(34vh, 300px); height: auto; overflow: visible; z-index: 1; margin-top: 4vh; }
-.cat-shadow { fill: rgba(0,0,0,.45); transform-origin: 120px 222px; animation: shadow 4s ease-in-out infinite; }
-.cat-body { transform-origin: 120px 200px; animation: float 4s ease-in-out infinite; }
+.cat-shadow { fill: rgba(0,0,0,.45); transform-origin: 128px 240px; animation: shadow 4s ease-in-out infinite; }
+.cat-body { transform-origin: 128px 220px; animation: float 4s ease-in-out infinite; }
 .ear { transform-box: fill-box; transition: transform .35s var(--spring); }
 .ear-l { transform-origin: 80% 100%; } .ear-r { transform-origin: 20% 100%; }
-.ink { fill: url(#face); stroke: #140b2e; stroke-width: 9; stroke-linejoin: round; }
-.head-shadow { fill: #3b1585; opacity: .6; }
-.cheek { fill: #ff7ac8; opacity: .6; transition: opacity .3s; }
-.eye ellipse { fill: #140b2e; }
-.glint { fill: #fff; }
+.ink { fill: url(#sheen); }
+.ear { fill: #0e0b14; }
+.eye ellipse { fill: #fff; }
 .eye { transform-box: fill-box; transform-origin: center; animation: blink 5.5s infinite; transition: translate .4s var(--ease); }
 .eye-r { animation-delay: .04s; }
 .nose { fill: #f472b6; }
-.mouth { fill: none; stroke: #140b2e; stroke-width: 4.5; stroke-linecap: round; stroke-linejoin: round; }
-.mouth-open ellipse { fill: #140b2e; }
-.mouth-open .tongue { fill: #f472b6; }
+.mouth-open ellipse { fill: #ff9ad0; }
 .mouth-open { transform-box: fill-box; transform-origin: 50% 0; transform: scaleY(var(--mouth)); opacity: calc(var(--mouth) * 4); }
-.thought circle { fill: #f5f0ff; stroke: #140b2e; stroke-width: 4; opacity: 0; transform-box: fill-box; transform-origin: center; }
+.thought circle { fill: #f5f0ff; opacity: 0; transform-box: fill-box; transform-origin: center; }
 
 @keyframes float { 50% { transform: translateY(-8px); } }
 @keyframes shadow { 50% { transform: scale(.88); opacity: .7; } }
@@ -149,7 +145,6 @@ button:disabled { cursor: default; }
 /* speaking: ears bob with the voice */
 .stage[data-state="speaking"] .ear-l { transform: rotate(calc(var(--mouth) * -10deg)); transition-duration: .1s; }
 .stage[data-state="speaking"] .ear-r { transform: rotate(calc(var(--mouth) * 10deg)); transition-duration: .1s; }
-.stage[data-state="speaking"] .cheek { opacity: .85; }
 /* offline: sleepy */
 .stage[data-state="offline"] .eye { animation: none; transform: scaleY(.12); }
 .stage[data-state="offline"] .cat-body { animation-duration: 6s; }
