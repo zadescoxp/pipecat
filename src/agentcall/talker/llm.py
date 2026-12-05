@@ -430,7 +430,7 @@ class MLXTalkerService(LLMService):
         self._schedule_prime(0.0)
 
     async def new_conversation(self) -> None:
-        """Forget the conversation: drop the prompt cache and prime it again."""
+        """Start over (or from a restored chat): drop the prompt cache and prime again."""
         await self._settle_prime()
         self._catchup = None
         await run_mlx(self._prompter.reset)
