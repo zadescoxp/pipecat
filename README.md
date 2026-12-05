@@ -13,6 +13,9 @@ See [CLAUDE.md](CLAUDE.md) for the full design.
   default), speaks progress and a short summary of the result, and "cancel that" stops it.
 - Phase 5, more thinkers: Claude Code (persistent headless session), Codex CLI, Gemini CLI
   and OpenRouter, all optional. Say "ask Claude Code to …" to pick one for a task.
+- Phase 6, tools and profiles: MCP servers from config (read/write gating with a spoken
+  "yes" for every write action), task profiles switched by voice ("switch to trading
+  mode") or suggested from the screen, and structured answer formats.
 
 ## Run
 
@@ -43,4 +46,14 @@ uv run pytest
 uv run ruff check . && uv run ruff format .
 ```
 
-Per-machine overrides go in `config/local.toml` (git-ignored).
+Per-machine overrides go in `config/local.toml` (git-ignored), e.g. your MCP servers:
+
+```toml
+[[mcp_servers]]
+name = "order-flow"
+command = "/path/to/order-flow-server"
+access = "read"            # write tools always need a spoken "yes"
+used_by = ["thinker"]
+```
+
+`examples/mcp/notes_server.py` is a small read/write example server.
