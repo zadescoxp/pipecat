@@ -284,6 +284,11 @@ async def run_call(transport: BaseTransport, models: Models, cfg: dict[str, Any]
         elif msg.type == "cancel-task":
             if await controller.cancel():
                 await hooks.say("Okay, I stopped that task.")
+        elif msg.type == "new-chat":
+            await task.rtvi.interrupt_bot()
+            context.set_messages([])
+            await llm.new_conversation()
+            logger.info("UI: new chat")
         await monitor.tick()
 
     async def on_profile(profile: Profile) -> None:
