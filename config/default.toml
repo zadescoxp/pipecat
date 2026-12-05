@@ -32,6 +32,14 @@ history_turns = 12              # user+assistant pairs kept in context
 enable_thinking = false
 prompt_cache = true             # reuse KV cache across turns
 
+[camera]
+enabled = true
+fps = 1                         # transport samples the camera at this rate
+max_edge = 448                  # downscale long edge (px) before hashing / sending
+change_threshold = 6            # dHash Hamming distance that counts as "scene changed"
+color_threshold = 12.0          # or: mean abs diff of a 16x16 colour thumbnail (0-255)
+max_age_secs = 3.0              # camera counts as off if no frame for this long
+
 [tts]
 model = "mlx-community/Kokoro-82M-bf16"
 voice = "af_heart"
