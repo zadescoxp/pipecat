@@ -20,6 +20,9 @@ See [CLAUDE.md](CLAUDE.md) for the full design.
   controls (profile, sources, agent, cancel); memory guardrails (unload the idle local
   thinker when memory is critical, refuse local tasks without room); slower vision
   sampling on battery or when the Mac runs hot.
+- Pipecat UI: a dark call screen with an animated cat mascot that listens, thinks and
+  talks along with the voice, one chat bubble per spoken turn, task and latency panels,
+  and a mobile layout. Camera questions answer in about 1.2 s.
 
 ## Run
 
