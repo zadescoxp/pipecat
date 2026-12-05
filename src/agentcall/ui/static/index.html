@@ -39,44 +39,34 @@
         <span class="orb-pulse"></span>
       </div>
 
-      <svg class="cat" id="cat" viewBox="0 0 240 240" role="img" aria-label="Pipecat mascot">
+      <svg class="cat" id="cat" viewBox="0 0 256 256" role="img" aria-label="Pipecat mascot">
         <defs>
-          <linearGradient id="face" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stop-color="#ffffff"/>
-            <stop offset="1" stop-color="#d9c8ff"/>
-          </linearGradient>
+          <radialGradient id="sheen" cx=".3" cy=".18" r=".75">
+            <stop offset="0" stop-color="#4a4160"/>
+            <stop offset=".35" stop-color="#16121f"/>
+            <stop offset="1" stop-color="#050407"/>
+          </radialGradient>
+          <radialGradient id="halo" cx=".5" cy=".5" r=".5">
+            <stop offset=".55" stop-color="#b9a2ff" stop-opacity=".55"/>
+            <stop offset="1" stop-color="#b9a2ff" stop-opacity="0"/>
+          </radialGradient>
         </defs>
 
-        <ellipse class="cat-shadow" cx="120" cy="226" rx="62" ry="8"/>
+        <ellipse class="cat-shadow" cx="128" cy="240" rx="70" ry="9"/>
 
         <g class="cat-body">
+          <ellipse cx="128" cy="134" rx="104" ry="104" fill="url(#halo)"/>
           <g class="thought" aria-hidden="true">
-            <circle cx="200" cy="58" r="6"/><circle cx="214" cy="38" r="8.5"/><circle cx="230" cy="14" r="11"/>
+            <circle cx="208" cy="58" r="6"/><circle cx="224" cy="36" r="9"/><circle cx="244" cy="10" r="12"/>
           </g>
-
-          <g class="ear ear-l">
-            <path class="ink" d="M58 106V50c0-10 9-14 17-8l37 30z"/>
-            <path d="M70 86V60l22 18z" fill="#ff9ad5"/>
-          </g>
-          <g class="ear ear-r">
-            <path class="ink" d="M182 106V50c0-10-9-14-17-8l-37 30z"/>
-            <path d="M170 86V60l-22 18z" fill="#ff9ad5"/>
-          </g>
-
-          <path class="head-shadow" d="M44 146c-4-38 16-68 76-70 60 2 80 32 76 70-4 44-36 68-76 68s-72-24-76-68z"/>
-          <path class="ink" d="M44 138c-4-38 16-68 76-70 60 2 80 32 76 70-4 44-36 68-76 68s-72-24-76-68z"/>
-          <ellipse cx="84" cy="98" rx="20" ry="8" fill="#fff" opacity=".85" transform="rotate(-22 84 98)"/>
-
-          <ellipse class="cheek" cx="70" cy="166" rx="12" ry="7"/>
-          <ellipse class="cheek" cx="170" cy="166" rx="12" ry="7"/>
-
+          <path class="ear ear-l" d="M64 86C60 60 62 36 70 27c4-4 12 1 42 31z"/>
+          <path class="ear ear-r" d="M192 86c4-26 2-50-6-59-4-4-12 1-42 31z"/>
+          <path class="ink" d="M64 82c10-22 34-34 64-34s54 12 64 34c14 28 16 66 8 96-8 30-36 42-72 42s-64-12-72-42c-8-30-6-68 8-96z"/>
           <g class="eyes">
-            <g class="eye eye-l"><ellipse cx="94" cy="140" rx="15" ry="20"/><circle class="glint" cx="99.5" cy="131" r="5.5"/><circle class="glint" cx="89" cy="149" r="2.4"/></g>
-            <g class="eye eye-r"><ellipse cx="146" cy="140" rx="15" ry="20"/><circle class="glint" cx="151.5" cy="131" r="5.5"/><circle class="glint" cx="141" cy="149" r="2.4"/></g>
+            <g class="eye eye-l"><ellipse cx="103" cy="140" rx="13.5" ry="23" transform="rotate(-4 103 140)"/></g>
+            <g class="eye eye-r"><ellipse cx="153" cy="140" rx="13.5" ry="23" transform="rotate(4 153 140)"/></g>
           </g>
-
-          <g class="mouth-open"><ellipse cx="120" cy="174" rx="10" ry="9"/><ellipse class="tongue" cx="120" cy="179" rx="6" ry="4"/></g>
-          <path class="mouth" d="M108 167q6 7 12 0q6 7 12 0"/>
+          <g class="mouth-open"><ellipse cx="128" cy="184" rx="8" ry="7"/></g>
         </g>
       </svg>
 
