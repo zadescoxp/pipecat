@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -55,6 +56,7 @@ class LatencyObserver(BaseObserver):
         self._log_path = log_path
         self._print = print_report
         self.history: list[TurnTimes] = []
+        self.on_report: Callable[[dict], None] | None = None  # e.g. send to the UI
 
     async def on_push_frame(self, data: FramePushed):
         f = data.frame
@@ -114,11 +116,21 @@ class LatencyObserver(BaseObserver):
                 + " | ".join(parts)
                 + f' | "{t.text[:60]}"'
             )
+        row = asdict(t) | {"total_ms": total}
         if self._log_path:
             self._log_path.parent.mkdir(parents=True, exist_ok=True)
-            row = asdict(t) | {"total_ms": total}
             with self._log_path.open("a") as fh:
                 fh.write(json.dumps(row) + "\n")
+        if self.on_report is not None:
+            stages = {}
+            prev = t.speech_end
+            for s, v in rel.items():
+                if v is not None:
+                    stages[s] = round(1000 * (v - prev))
+                    prev = v
+            self.on_report(
+                {"type": "latency", "total_ms": round(total), "stages": stages, "text": t.text}
+            )
 
     def summary(self) -> str:
         done = [t for t in self.history if t.bot_audio]
