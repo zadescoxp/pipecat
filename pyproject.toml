@@ -16,6 +16,11 @@ dependencies = [
     "parakeet-mlx==0.8.0",
     "pipecat-ai[local-smart-turn,runner,silero,webrtc]==1.18.0",
     "psutil>=7.2.2",
+    "pyobjc-framework-applicationservices>=13.1",
+    "pyobjc-framework-cocoa>=13.1",
+    "pyobjc-framework-quartz>=13.1",
+    "pyobjc-framework-screencapturekit>=13.1",
+    "pyobjc-framework-vision>=13.1",
 ]
 
 [build-system]
