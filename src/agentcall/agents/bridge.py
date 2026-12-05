@@ -38,6 +38,7 @@ from agentcall.agents.gemini_cli import GeminiCLIAdapter
 from agentcall.agents.manager import CallHooks, TaskManager
 from agentcall.agents.openai_compat import OpenAICompatAdapter
 from agentcall.profiles.loader import Profile, ProfileManager
+from agentcall.talker.extras import spoken_part
 from agentcall.talker.tools import is_cancel_request
 from agentcall.tools import native_config
 from agentcall.tools.confirm import SpokenConfirmation
@@ -140,10 +141,43 @@ def call_hooks(task: PipelineTask, speaking: SpeakingState) -> CallHooks:
         msg = {"role": "user", "content": text}
         await task.queue_frame(LLMMessagesAppendFrame(messages=[msg], run_llm=True))
 
+    async def add_context(text: str) -> None:
+        msg = {"role": "user", "content": text}
+        await task.queue_frame(LLMMessagesAppendFrame(messages=[msg], run_llm=False))
+
     async def to_ui(row: dict) -> None:
         await task.queue_frame(RTVIServerMessageFrame(data=row))
 
-    return CallHooks(say=say, inject_result=inject_result, to_ui=to_ui, can_speak=speaking.quiet)
+    return CallHooks(
+        say=say,
+        inject_result=inject_result,
+        to_ui=to_ui,
+        can_speak=speaking.quiet,
+        add_context=add_context,
+    )
+
+
+_STOP = frozenset(
+    "the and for you can that this with what are how write code make give please okay "
+    "just some about your from into have like want need python function script "
+    "program file".split()
+)
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) >= 3 and w not in _STOP}
+
+
+def grounded_instruction(instruction: str, said: str) -> str:
+    """The talker's wording, unless it shares no real word with what the user said.
+
+    The small talker sometimes rewrites a request into a different one ("dfs" became
+    "dot product"); then the user's own words are the task.
+    """
+    said = said.strip()
+    if not said or _words(instruction) & _words(said):
+        return instruction
+    return said
 
 
 class CallController:
@@ -244,13 +278,19 @@ class CallController:
                 await self.hooks.say("Sorry, no background agent is available.")
             return
         p = self.profile
-        parts = [context]
+        said = spoken_part(user_text) if user_text else ""
+        parts = [
+            f'The user\'s own words, which win if the task wording disagrees: "{said}"'
+            if said
+            else "",
+            context,
+        ]
         if self.grounding is not None and (g := self.grounding()):
             parts.append(f"Latest screen snapshot:\n{g}")
         if p is not None and p.thinker_rules:
             parts.append(f"Rules for this task ({p.name} profile):\n{p.thinker_rules}")
         task = AgentTask(
-            instruction=instruction,
+            instruction=grounded_instruction(instruction, said),
             context="\n\n".join(x for x in parts if x),
             profile=p.name if p else "default",
             tools=list(p.tools) if p else [],
@@ -287,6 +327,10 @@ class CallController:
             return []
         allowed = self.profile.tools if self.profile and self.profile.tools else None
         return self.mcp.schemas(role="talker", servers=allowed)
+
+    @property
+    def has_manager(self) -> bool:
+        return self.manager is not None
 
     def is_quick_tool(self, name: str) -> bool:
         return self.mcp is not None and self.mcp.find(name) is not None
