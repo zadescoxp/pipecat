@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>agentcall</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div class="brand">agentcall</div>
+    <div class="state" id="state"><span class="dot"></span><span id="state-text">Not connected</span></div>
+    <div class="header-actions">
+      <button id="connect" class="primary">Connect</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="panel controls">
+      <h2>Call</h2>
+      <div class="row">
+        <label class="toggle"><input type="checkbox" id="mic" checked> Microphone</label>
+      </div>
+      <div class="row">
+        <label class="toggle"><input type="checkbox" id="camera"> Camera</label>
+      </div>
+      <div class="row">
+        <label class="toggle"><input type="checkbox" id="screen" checked> Screen text</label>
+      </div>
+      <video id="preview" autoplay muted playsinline hidden></video>
+
+      <h2>Profile</h2>
+      <select id="profile"></select>
+      <p class="hint" id="profile-desc"></p>
+
+      <h2>Agent</h2>
+      <select id="thinker"></select>
+      <button id="cancel" class="ghost" disabled>Cancel running task</button>
+
+      <h2>System</h2>
+      <dl class="status">
+        <dt>Memory free</dt><dd id="st-mem">–</dd>
+        <dt>MLX in use</dt><dd id="st-mlx">–</dd>
+        <dt>Power</dt><dd id="st-power">–</dd>
+        <dt>Thermal</dt><dd id="st-thermal">–</dd>
+        <dt>Vision rate</dt><dd id="st-vision">–</dd>
+      </dl>
+    </section>
+
+    <section class="panel transcript">
+      <h2>Conversation</h2>
+      <div id="transcript" class="scroll" aria-live="polite">
+        <p class="empty">Connect, then just talk. The agent sees your screen text and, if you turn it on, your camera.</p>
+      </div>
+    </section>
+
+    <section class="panel side">
+      <h2>Tasks</h2>
+      <div id="tasks" class="scroll tasks"><p class="empty">Background tasks appear here.</p></div>
+
+      <h2>Latency <span class="muted" id="lat-summary"></span></h2>
+      <div class="latency">
+        <div class="lat-legend">
+          <span class="k vad">turn end</span><span class="k stt">STT</span>
+          <span class="k llm">talker</span><span class="k tts">TTS</span>
+        </div>
+        <div id="latency"></div>
+      </div>
+    </section>
+  </main>
+
+  <audio id="bot-audio" autoplay></audio>
+  <script src="app.js"></script>
+</body>
+</html>
