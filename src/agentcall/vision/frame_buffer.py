@@ -117,16 +117,30 @@ class FrameBuffer:
 class FrameBufferProcessor(FrameProcessor):
     """Consumes incoming video frames into a FrameBuffer; passes everything else on."""
 
-    def __init__(self, buffer: FrameBuffer, sources: tuple[str, ...] = ("camera",), **kwargs):
+    def __init__(
+        self,
+        buffer: FrameBuffer,
+        sources: tuple[str, ...] = ("camera",),
+        min_interval: float = 0.0,
+        **kwargs,
+    ):
         super().__init__(**kwargs)
         self._buffer = buffer
         self._sources = sources
+        self.min_interval = min_interval  # raised on battery / under thermal pressure
+        self._last_kept: dict[str, float] = {}
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
         if isinstance(frame, (UserImageRawFrame, InputImageRawFrame)):
             source = frame.transport_source or "camera"
-            if source in self._sources and frame.format in ("RGB", None):
+            now = time.monotonic()
+            if (
+                source in self._sources
+                and frame.format in ("RGB", None)
+                and now - self._last_kept.get(source, 0.0) >= self.min_interval
+            ):
+                self._last_kept[source] = now
                 img = Image.frombytes("RGB", frame.size, frame.image)
                 self._buffer.add(source, img)
             return  # never forward raw video down the voice pipeline
