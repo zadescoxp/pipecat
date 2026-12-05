@@ -1,0 +1,43 @@
+[project]
+name = "agentcall"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "zadescoxp", email = "zadescoxp@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "misaki[en]>=0.9.4",
+    "mlx-audio==0.6.9",
+    "mlx-lm==0.32.2",
+    "mlx-vlm==0.8.3",
+    "numpy>=2.5.5",
+    "parakeet-mlx==0.8.0",
+    "pipecat-ai[local-smart-turn,runner,silero,webrtc]==1.18.0",
+    "psutil>=7.2.2",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.8,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "BLE"]
+ignore = ["UP047"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"
