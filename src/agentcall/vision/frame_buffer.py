@@ -104,6 +104,15 @@ class FrameBuffer:
         self._sent[source] = f
         return f.image
 
+    def take_latest(self, source: str, now: float | None = None) -> Image.Image | None:
+        """Latest frame if the source is live, even if it was sent before."""
+        if not self.active(source, now):
+            return None
+        f = self._latest[source]
+        self._prev_sent[source] = self._sent.get(source)
+        self._sent[source] = f
+        return f.image
+
     def unsend(self, source: str) -> None:
         """Undo the last take (the turn that used it was cancelled)."""
         if source in self._prev_sent:
