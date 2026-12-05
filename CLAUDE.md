@@ -331,6 +331,9 @@ uv run ruff check . && uv run ruff format .
 - Backend choice by voice uses only the words after `[user says]` (`spoken_part`), never the screen text.
 - A thinker whose error looks like a broken backend (not signed in, missing API key, not installed) is marked unavailable for the session; the task reruns on the local model, the talker says so, and the UI greys it out.
 - `/api/status` includes `seeing` (screen app/title, camera on), shown on the stage.
+- Background agent choice: named by voice > picked in the UI (`CallController.user_thinker`, remembered in localStorage and re-sent on every call) > the profile's `thinker`.
+- Chat history lives in the browser (localStorage `pipecat.chats.v1`). Opening a past chat sends `load-chat` with its user/assistant text, which replaces the LLM context and re-primes the cache, so the conversation continues. `new-chat` does the same with an empty list. Typed messages use RTVI `send-text`.
+- Phones get a Voice/Chat view switch instead of stacking both panels.
 
 ## Known risks / gotchas
 
